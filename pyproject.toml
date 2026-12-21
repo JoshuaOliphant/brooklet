@@ -44,6 +44,11 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 
+# Ruff 0.16+ formats Python code blocks inside Markdown by default; keep the
+# formatter on .py files only, as it was before the ruff bump.
+[tool.ruff.format]
+exclude = ["*.md"]
+
 [tool.coverage.run]
 # Enable thread tracing — many code paths (consumer follow, scan_sessions
 # follow) only execute on background threads.
