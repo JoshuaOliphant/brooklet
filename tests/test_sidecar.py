@@ -2,10 +2,16 @@
 # ABOUTME: Covers read/write, crash recovery, and atomic persistence
 
 import json
+import tracemalloc
 
 import pytest
 
-from brooklet.storage.sidecar import derive_next_seq, read_next_seq, write_next_seq
+from brooklet.storage.sidecar import (
+    derive_next_seq,
+    read_lines_backward,
+    read_next_seq,
+    write_next_seq,
+)
 
 
 def test_read_missing_sidecar_returns_none(tmp_path):
@@ -154,6 +160,36 @@ def test_derive_seq_skips_json_that_is_not_an_object(tmp_path):
     data_file.write_text('{"_seq": 4}\n[1]\n5\n')
 
     assert derive_next_seq([data_file]) == 5
+
+
+@pytest.mark.parametrize(
+    "content", ["", "\n", "one\n", "one\ntwo", "\n\none\n\n", 'short\n{"text": "héllo 🌊"}\nend\n']
+)
+def test_read_lines_backward_for_every_block_size(tmp_path, content):
+    """Lines come back whole wherever blocks split a line or a multi-byte character."""
+    data_file = tmp_path / "data.jsonl"
+    data_file.write_text(content)
+    expected = [line.encode() for line in reversed(content.splitlines())]
+
+    for block_bytes in range(1, len(content.encode()) + 2):
+        assert list(read_lines_backward(data_file, block_bytes)) == expected
+
+
+def test_derive_seq_reads_only_the_end_of_a_large_file(tmp_path):
+    """Deriving from a large file does not load the whole file."""
+    data_file = tmp_path / "data.jsonl"
+    line = json.dumps({"_seq": 1, "text": "x" * 1000}) + "\n"
+    data_file.write_text(line * 5000 + '{"_seq": 5001}\n')
+
+    tracemalloc.start()
+    try:
+        result = derive_next_seq([data_file])
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert result == 5002
+    assert peak_bytes < data_file.stat().st_size / 10
 
 
 def test_write_overwrites_existing_sidecar(tmp_path):

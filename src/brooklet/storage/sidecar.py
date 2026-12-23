@@ -2,7 +2,8 @@
 # ABOUTME: Stores {"next_seq": N} in .brooklet/seq/<topic>.json with crash recovery
 
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from brooklet.core.envelope import is_valid_seq
@@ -46,6 +47,29 @@ def write_next_seq(brooklet_dir: Path, topic: str, next_seq: int) -> None:
     atomic_write_text(path, json.dumps({"next_seq": next_seq}))
 
 
+def read_lines_backward(path: Path, block_bytes: int = 65_536) -> Iterator[bytes]:
+    """Yield a file's lines from last to first, reading blocks from its end."""
+    with open(path, "rb") as f:
+        position = f.seek(0, os.SEEK_END)
+        if position == 0:
+            return
+
+        f.seek(position - 1)
+        if f.read(1) == b"\n":
+            position -= 1
+
+        partial_line = b""
+        while position > 0:
+            block_start = max(0, position - block_bytes)
+            f.seek(block_start)
+            block = f.read(position - block_start)
+            partial_line, *lines = (block + partial_line).split(b"\n")
+            yield from reversed(lines)
+            position = block_start
+
+        yield partial_line
+
+
 def _parse_event(line: bytes) -> Event | None:
     """Parse one JSONL line, or return None if it is not a JSON object."""
     try:
@@ -67,7 +91,7 @@ def derive_next_seq(data_paths: Sequence[Path]) -> int:
     """
     unnumbered = 0
     for path in reversed(data_paths):
-        for line in reversed(path.read_bytes().splitlines()):
+        for line in read_lines_backward(path):
             event = _parse_event(line)
             if event is not None and is_valid_seq(event.get("_seq")):
                 return event["_seq"] + unnumbered + 1
