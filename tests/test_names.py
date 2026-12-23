@@ -32,6 +32,11 @@ class TestValidateSafeName:
         with pytest.raises(ValueError, match="safe characters"):
             validate_safe_name("events\n", "topic")
 
+    @pytest.mark.parametrize("name", [".", "a//b", "a/./b", "a/", ".brooklet", ".brooklet/seq"])
+    def test_rejects_names_that_alias_another_directory(self, name):
+        with pytest.raises(ValueError, match="normalized"):
+            validate_safe_name(name, "topic")
+
     def test_label_appears_in_message(self):
         with pytest.raises(ValueError, match="group must contain"):
             validate_safe_name("nope$", "group")

@@ -128,6 +128,8 @@ class Stream:
                 # Serialize with envelope and append to the active segment
                 line = serialize(dict(event), seq=next_seq, source=source)
                 with open(topic_segments[-1], "a") as f:
+                    if not segments.ends_cleanly(topic_segments[-1]):
+                        f.write("\n")
                     f.write(line)
 
                 # Update sidecar cache

@@ -21,7 +21,7 @@ def validate_safe_name(value: str, label: str) -> None:
 
     Raises:
         ValueError: If the name contains unsafe characters or path traversal,
-            or is an absolute path.
+            is an absolute path, or names the stream root or .brooklet.
     """
     if not _SAFE_NAME_RE.fullmatch(value):
         msg = (
@@ -34,4 +34,7 @@ def validate_safe_name(value: str, label: str) -> None:
         raise ValueError(msg)
     if ".." in Path(value).parts:
         msg = f"{label} must not contain path traversal (got {value!r})"
+        raise ValueError(msg)
+    if value == "." or str(Path(value)) != value or Path(value).parts[0] == ".brooklet":
+        msg = f"{label} must be a normalized path outside .brooklet (got {value!r})"
         raise ValueError(msg)

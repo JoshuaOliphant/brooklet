@@ -182,6 +182,19 @@ class TestSidecar:
         assert [e["_seq"] for e in s.read("topic")] == [1, 2, 3, 4]
 
 
+class TestTornLine:
+    def test_produce_after_a_torn_line_keeps_the_new_event(self, tmp_path):
+        """A line cut short by a crash does not swallow the next event."""
+        s = brooklet.open(tmp_path)
+        s.produce("torn", {"n": 1})
+        with open(tmp_path / "torn" / "data-0001.jsonl", "a") as f:
+            f.write('{"n": 2, "_se')
+
+        s.produce("torn", {"n": 3})
+
+        assert [(e["n"], e["_seq"]) for e in s.read("torn")] == [(1, 1), (3, 2)]
+
+
 class TestLegacyMigration:
     """Tests for migration of legacy data.jsonl files."""
 
