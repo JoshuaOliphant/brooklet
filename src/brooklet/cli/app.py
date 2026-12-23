@@ -86,9 +86,15 @@ def produce(
     stream_dir: STREAM_DIR_OPTION = Path("."),
     source: Annotated[str | None, typer.Option(help="Producer identifier for _src field.")] = None,
 ) -> None:
-    """Produce events to a topic from stdin (one JSON object per line)."""
+    """Produce events to a topic from stdin (one JSON object per line).
+
+    Lines that are not JSON objects are skipped with a warning. Exits 1 if
+    input was given but no event was written.
+    """
     stream = brooklet.open(stream_dir)
     line_num = 0
+    skipped = 0
+    written = 0
     for line in sys.stdin:
         line_num += 1
         line = line.strip()
@@ -98,6 +104,7 @@ def produce(
             event = json.loads(line)
         except json.JSONDecodeError as e:
             typer.echo(f"Warning: skipping line {line_num}: {e}", err=True)
+            skipped += 1
             continue
         if not isinstance(event, dict):
             typer.echo(
@@ -105,12 +112,18 @@ def produce(
                 f"expected JSON object, got {type(event).__name__}",
                 err=True,
             )
+            skipped += 1
             continue
         try:
             stream.produce(topic, event, source=source)
         except (OSError, ValueError, TypeError) as e:
             typer.echo(f"Error: failed to produce to {topic!r}: {e}", err=True)
             raise typer.Exit(code=1) from None
+        written += 1
+
+    if skipped and not written:
+        typer.echo(f"Error: no events written to {topic!r}", err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command(rich_help_panel="Core Commands")
