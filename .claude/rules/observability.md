@@ -115,12 +115,13 @@ bash -c 'while true; do val=$(curl -s "http://127.0.0.1:8428/api/v1/query" --dat
 
 ### When to Query (Workflow Guidance)
 
+Only a process that calls `otel.configure()` sends anything, and it sends traces
+and metrics, not log records. The CLI and the test suite do not call it.
+
 | Scenario | What to check |
 |----------|--------------|
-| **Debugging follow-mode** | `{__name__="brooklet.events_consumed"}` — are events being read? Then check VictoriaLogs for warnings |
-| **After running tests** | Query `_stream:{_stream="brooklet"}` logs to see if instrumented code paths fired |
+| **Debugging follow-mode** | `{__name__="brooklet.events_consumed"}` — are events being read? Warnings go to stderr |
 | **Performance work** | `rate({__name__="brooklet.events_produced"}[5m])` for throughput during benchmarks |
-| **Verifying a logging fix** | Query VictoriaLogs `_msg:OSError` after reproducing the bug to confirm the warning appears |
 | **Investigating consumer lag** | Compare `brooklet.events_produced` vs `brooklet.events_consumed` per topic |
 
 ### Ports
