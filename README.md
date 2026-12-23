@@ -221,7 +221,7 @@ brooklet pytest scan "reports/run-*.jsonl" --glob
 brooklet pytest scan "reports/run-*.jsonl" --glob --output pytest/summaries
 ```
 
-Reports pass/fail/skip/error counts, total duration, slowest 5 tests, and failure details per run.
+Reports pass/fail/skip/error/xfail/xpass counts, total duration, slowest 5 tests, and failure details per run.
 
 To generate the input JSONL, install `pytest-reportlog` and run:
 

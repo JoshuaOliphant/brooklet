@@ -5,6 +5,7 @@ import glob as glob_module
 import hashlib
 import json
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,12 +27,23 @@ RECOGNIZED_REPORT_TYPES = {"SessionStart", "CollectReport", "TestReport", "Sessi
 # ---------------------------------------------------------------------------
 
 
+def _longrepr_text(longrepr: dict | list | str | None) -> str | None:
+    """Reduce pytest's failure or skip representation to its message."""
+    match longrepr:
+        case {"reprcrash": reprcrash}:
+            return reprcrash["message"] if reprcrash else ""
+        case [_path, _lineno, reason]:
+            return reason
+        case _:
+            return longrepr
+
+
 def parse_test_event(event: dict) -> dict | None:
     """Extract fields from a single pytest-reportlog JSONL event.
 
     Returns a normalized dict with report_type, nodeid, outcome, when,
-    duration, and longrepr. Returns None if the event lacks a recognized
-    $report_type.
+    duration, longrepr (as text), and whether the test is marked xfail.
+    Returns None if the event lacks a recognized $report_type.
     """
     report_type = event.get("$report_type")
     if report_type not in RECOGNIZED_REPORT_TYPES:
@@ -46,7 +58,8 @@ def parse_test_event(event: dict) -> dict | None:
         "outcome": event.get("outcome"),
         "when": event.get("when"),
         "duration": duration,
-        "longrepr": event.get("longrepr"),
+        "longrepr": _longrepr_text(event.get("longrepr")),
+        "xfail": "wasxfail" in event,
     }
 
 
@@ -59,9 +72,30 @@ def is_test_result(parsed: dict) -> bool:
     return parsed.get("report_type") == "TestReport" and parsed.get("when") == "call"
 
 
+def summary_category(parsed: dict) -> str | None:
+    """Return the RunStats counter this event adds to, or None.
+
+    Follows pytest's terminal summary, which counts reports rather than tests:
+    a test that passes and then fails in teardown is both passed and errored.
+    """
+    outcome = parsed["outcome"]
+    if parsed["xfail"] and outcome in ("passed", "skipped"):
+        return "xpassed" if outcome == "passed" else "xfailed"
+    if is_test_result(parsed) or outcome == "skipped":
+        return outcome
+    if outcome == "failed":
+        return "errored"
+    return None
+
+
 @dataclass
 class RunStats:
-    """Aggregated statistics for a single pytest test run."""
+    """Aggregated statistics for a single pytest test run.
+
+    total counts distinct tests, plus modules that failed or skipped at
+    collection, so it can be lower than the sum of the outcome counts.
+    duration_s and slowest cover the call phase only.
+    """
 
     run_id: str
     total: int = 0
@@ -69,6 +103,8 @@ class RunStats:
     failed: int = 0
     skipped: int = 0
     errored: int = 0
+    xfailed: int = 0
+    xpassed: int = 0
     duration_s: float = 0.0
     slowest: list[dict] = field(default_factory=list)
     failures: list[dict] = field(default_factory=list)
@@ -82,6 +118,8 @@ class RunStats:
             "failed": self.failed,
             "skipped": self.skipped,
             "errored": self.errored,
+            "xfailed": self.xfailed,
+            "xpassed": self.xpassed,
             "duration_s": self.duration_s,
             "slowest": list(self.slowest),
             "failures": list(self.failures),
@@ -91,44 +129,45 @@ class RunStats:
 def aggregate_run(run_id: str, events: list[dict]) -> RunStats:
     """Aggregate raw pytest-reportlog events into per-run statistics.
 
-    Parses events, filters to test results (TestReport + call phase),
-    then counts outcomes, sums duration, and collects slowest/failures.
-
     Args:
         run_id: Identifier for this run (typically filename stem).
         events: List of raw event dicts from the JSONL file.
     """
-    stats = RunStats(run_id=run_id)
+    counts = Counter()
+    nodeids = set()
+    test_results = []
+    failures = []
 
-    parsed_results = []
     for raw in events:
         parsed = parse_test_event(raw)
-        if parsed is not None and is_test_result(parsed):
-            parsed_results.append(parsed)
+        if parsed is None:
+            continue
+        if is_test_result(parsed):
+            test_results.append(parsed)
 
-    stats.total = len(parsed_results)
+        category = summary_category(parsed)
+        if category is None:
+            continue
+        counts[category] += 1
+        nodeids.add(parsed["nodeid"])
+        if category in ("failed", "errored"):
+            failures.append({"nodeid": parsed["nodeid"], "longrepr": parsed["longrepr"] or ""})
 
-    for result in parsed_results:
-        outcome = result["outcome"]
-        if outcome == "passed":
-            stats.passed += 1
-        elif outcome == "failed":
-            stats.failed += 1
-            stats.failures.append(
-                {
-                    "nodeid": result["nodeid"],
-                    "longrepr": result.get("longrepr") or "",
-                }
-            )
-        elif outcome == "skipped":
-            stats.skipped += 1
-        elif outcome == "error":
-            stats.errored += 1
-
-        stats.duration_s += result.get("duration", 0.0) or 0.0
+    stats = RunStats(
+        run_id=run_id,
+        total=len(nodeids),
+        passed=counts["passed"],
+        failed=counts["failed"],
+        skipped=counts["skipped"],
+        errored=counts["errored"],
+        xfailed=counts["xfailed"],
+        xpassed=counts["xpassed"],
+        duration_s=sum(result["duration"] for result in test_results),
+        failures=failures,
+    )
 
     # Slowest 5 tests by duration (descending)
-    by_duration = sorted(parsed_results, key=lambda r: r.get("duration", 0.0), reverse=True)
+    by_duration = sorted(test_results, key=lambda r: r["duration"], reverse=True)
     stats.slowest = [{"nodeid": r["nodeid"], "duration": r["duration"]} for r in by_duration[:5]]
 
     return stats
@@ -265,7 +304,8 @@ def render_run_block(stats: RunStats) -> str:
     lines.append(
         f"  {stats.total} tests: "
         f"{stats.passed} passed, {stats.failed} failed, "
-        f"{stats.skipped} skipped, {stats.errored} errored"
+        f"{stats.skipped} skipped, {stats.errored} errored, "
+        f"{stats.xfailed} xfailed, {stats.xpassed} xpassed"
     )
     lines.append(f"  duration: {_format_duration(stats.duration_s)}")
 
@@ -295,12 +335,16 @@ def render_cumulative(runs: list[RunStats]) -> str:
     failed = sum(r.failed for r in runs)
     skipped = sum(r.skipped for r in runs)
     errored = sum(r.errored for r in runs)
+    xfailed = sum(r.xfailed for r in runs)
+    xpassed = sum(r.xpassed for r in runs)
     duration = sum(r.duration_s for r in runs)
 
     lines = []
     lines.append(f"\n=== {len(runs)} runs totals ===")
     lines.append(
-        f"  {total} tests: {passed} passed, {failed} failed, {skipped} skipped, {errored} errored"
+        f"  {total} tests: {passed} passed, {failed} failed, "
+        f"{skipped} skipped, {errored} errored, "
+        f"{xfailed} xfailed, {xpassed} xpassed"
     )
     lines.append(f"  duration: {_format_duration(duration)}")
     return "\n".join(lines)
