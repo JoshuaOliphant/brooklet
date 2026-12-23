@@ -68,7 +68,7 @@ Source layout uses three subpackages so directory names communicate intent (the 
     ├── locks/
     │   └── <topic>.lock      # flock target for single-writer
     └── offsets/
-        └── <group>-<topic>.json  # {"offset": N} per (group, topic)
+        └── <group>-<topic>.json  # {"offset": N} per (group, topic); {"offset": {path: N}} for external globs
 ```
 
 Filenames under `.brooklet/` are flattened so path-style topics stay in one
