@@ -3,6 +3,8 @@
 
 import json
 
+import pytest
+
 from brooklet.core.envelope import SeqTracker, wrap
 
 
@@ -37,6 +39,15 @@ class TestWrap:
         """Malformed JSON line returns None."""
         result = wrap("not valid json {{{", seq=1)
         assert result is None
+
+    @pytest.mark.parametrize("line", ["[1,2]", '"text"', "42", "true", "null"])
+    def test_wrap_non_object_json_warns_and_returns_none(self, line, caplog):
+        """Valid JSON that is not an object is skipped with a warning."""
+        with caplog.at_level("WARNING", logger="brooklet"):
+            result = wrap(line, seq=3)
+
+        assert result is None
+        assert f"Skipping non-object JSON line (seq=3): {line}" in caplog.text
 
     def test_wrap_empty_line_returns_none(self):
         """Empty string returns None."""

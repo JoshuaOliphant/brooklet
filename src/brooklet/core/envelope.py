@@ -43,7 +43,8 @@ def wrap(line: str, seq: int, source: str | None = None) -> Event | None:
         source: Optional producer identifier.
 
     Returns:
-        Dict with envelope fields added, or None if the line is invalid JSON.
+        Dict with envelope fields added, or None if the line is blank, is
+        invalid JSON, or is not a JSON object.
     """
     line = line.strip()
     if not line:
@@ -53,6 +54,10 @@ def wrap(line: str, seq: int, source: str | None = None) -> Event | None:
         event = json.loads(line)
     except json.JSONDecodeError as e:
         logger.warning("Skipping malformed JSON line (seq=%d): %s — %s", seq, line[:80], e)
+        return None
+
+    if not isinstance(event, dict):
+        logger.warning("Skipping non-object JSON line (seq=%d): %s", seq, line[:80])
         return None
 
     # _ts: auto-set if missing, preserve if present
