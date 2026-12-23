@@ -223,11 +223,11 @@ def scan_runs(
         topic = _topic_for_path(path)
         stream.register(topic, path, mode)
         with stream.consume(topic, group="pytest-analytics", follow=True) as consumer:
-            run_id = _run_id_from_path(path)
-            events: list[dict] = []
+            runs: dict[str, list[dict]] = {}
             for event in consumer:
+                events = runs.setdefault(consumer.source_path, [])
                 events.append(event)
-                yield aggregate_run(run_id, events)
+                yield aggregate_run(_run_id_from_path(consumer.source_path), events)
     elif mode == "single-file":
         # Batch: read file directly, no offsets
         events = _parse_file_events(path)

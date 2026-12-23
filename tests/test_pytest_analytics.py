@@ -487,6 +487,21 @@ class TestPytestAnalyticsGaps:
         assert first.run_id == "report"
         assert first.total == 1
 
+    def test_scan_runs_glob_follow_keeps_runs_separate(self, tmp_path):
+        """Each file is its own run while following, as it is in batch mode."""
+        write_run_file(tmp_path, "run-a", ALL_PASS_EVENTS)
+        write_run_file(tmp_path, "run-b", ALL_PASS_EVENTS)
+        expected = {s.run_id: s.total for s in scan_runs(str(tmp_path / "*.jsonl"), mode="glob")}
+
+        gen = scan_runs(str(tmp_path / "*.jsonl"), mode="glob", follow=True)
+        latest = {}
+        for _ in range(2 * len(ALL_PASS_EVENTS)):
+            stats = next(gen)
+            latest[stats.run_id] = stats.total
+        gen.close()
+
+        assert latest == expected
+
     def test_scan_runs_invalid_mode_raises(self, tmp_path):
         from brooklet.contrib.pytest_analytics import scan_runs as _scan
 
