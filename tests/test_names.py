@@ -24,6 +24,14 @@ class TestValidateSafeName:
         with pytest.raises(ValueError, match="path traversal"):
             validate_safe_name("../escape", "topic")
 
+    def test_rejects_absolute_path(self):
+        with pytest.raises(ValueError, match="absolute"):
+            validate_safe_name("/tmp/escape", "topic")
+
+    def test_rejects_trailing_newline(self):
+        with pytest.raises(ValueError, match="safe characters"):
+            validate_safe_name("events\n", "topic")
+
     def test_label_appears_in_message(self):
         with pytest.raises(ValueError, match="group must contain"):
             validate_safe_name("nope$", "group")

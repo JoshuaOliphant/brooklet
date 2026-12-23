@@ -12,6 +12,7 @@ from brooklet.core.envelope import SeqTracker, serialize
 from brooklet.core.types import Event, Mode
 from brooklet.storage import segments
 from brooklet.storage.locking import topic_lock
+from brooklet.storage.names import validate_safe_name
 from brooklet.storage.registry import Registry
 from brooklet.storage.sidecar import derive_next_seq, read_next_seq, write_next_seq
 
@@ -106,8 +107,8 @@ class Stream:
 
         Raises:
             TypeError: If event is not a dict.
-            ValueError: If topic name contains path traversal or collides with
-                an external registered source.
+            ValueError: If topic name is absolute, contains path traversal or
+                unsafe characters, or collides with an external registered source.
             BrookletWriteLockError: If another process holds the write lock.
         """
         with otel.tracer.start_as_current_span("produce") as span:
@@ -117,10 +118,7 @@ class Stream:
                 msg = f"event must be a dict, got {type(event).__name__}"
                 raise TypeError(msg)
 
-            # Reject path traversal
-            if ".." in Path(topic).parts:
-                msg = f"topic name must not contain path traversal (got {topic!r})"
-                raise ValueError(msg)
+            validate_safe_name(topic, "topic name")
 
             # Check namespace collision with external sources
             if self._registry.is_external(topic):
