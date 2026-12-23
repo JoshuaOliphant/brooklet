@@ -105,13 +105,13 @@ class TestSidecarGaps:
         data_file = tmp_path / "data.jsonl"
         # Trailing blank lines force the reverse-scan to skip empty lines.
         data_file.write_text(json.dumps({"_seq": 7}) + "\n\n\n")
-        assert derive_next_seq(data_file) == 8
+        assert derive_next_seq([data_file]) == 8
 
     def test_derive_returns_one_when_no_seq_found(self, tmp_path):
         """File with content but no parseable _seq returns 1."""
         data_file = tmp_path / "data.jsonl"
         data_file.write_text("CORRUPT-A\nCORRUPT-B\n")
-        assert derive_next_seq(data_file) == 1
+        assert derive_next_seq([data_file]) == 1
 
 
 # ---------------------------------------------------------------------------

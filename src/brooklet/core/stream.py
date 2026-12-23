@@ -48,8 +48,10 @@ class Stream:
         """
         self._registry.register(name, path, mode)
 
-    def _active_segment(self, topic_dir: Path, max_segment_bytes: int) -> Path:
-        """Return the segment to append to, starting the next one if it is full.
+    def _writable_segments(self, topic_dir: Path, max_segment_bytes: int) -> list[Path]:
+        """Return a topic's segments, oldest first; the last one takes the next event.
+
+        Starts the next segment if the newest is full.
 
         Reads the directory on every call because another Stream may have
         appended or rotated. The caller must hold the topic lock.
@@ -61,17 +63,17 @@ class Stream:
         if existing:
             newest = existing[-1]
             if newest.stat().st_size < max_segment_bytes:
-                return newest
+                return existing
             number = segments.parse_number(newest.name) + 1
         else:
             bare = topic_dir / "data.jsonl"
             if bare.exists():
-                bare.rename(topic_dir / segments.filename(0))
+                existing = [bare.rename(topic_dir / segments.filename(0))]
             number = 1
 
         active = topic_dir / segments.filename(number)
         active.touch()
-        return active
+        return [*existing, active]
 
     def produce(
         self,
@@ -118,21 +120,14 @@ class Stream:
 
             # Acquire exclusive write lock for this topic
             with topic_lock(self._brooklet_dir, topic):
-                active_path = self._active_segment(topic_dir, max_segment_bytes)
+                topic_segments = self._writable_segments(topic_dir, max_segment_bytes)
 
-                # Get next_seq from sidecar, re-derive if missing or stale
-                next_seq = read_next_seq(self._brooklet_dir, topic)
-                if next_seq is None:
-                    next_seq = derive_next_seq(active_path)
-                else:
-                    # Verify sidecar against active segment; re-derive if stale
-                    derived = derive_next_seq(active_path)
-                    if derived > next_seq:
-                        next_seq = derived
+                cached_seq = read_next_seq(self._brooklet_dir, topic) or 1
+                next_seq = max(cached_seq, derive_next_seq(topic_segments))
 
                 # Serialize with envelope and append to the active segment
                 line = serialize(dict(event), seq=next_seq, source=source)
-                with open(active_path, "a") as f:
+                with open(topic_segments[-1], "a") as f:
                     f.write(line)
 
                 # Update sidecar cache

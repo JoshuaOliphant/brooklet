@@ -11,6 +11,7 @@ import pytest
 
 import brooklet
 from brooklet.core.types import BrookletWriteLockError
+from brooklet.storage.sidecar import write_next_seq
 
 
 class TestSegmentCreation:
@@ -157,9 +158,56 @@ class TestSidecar:
 
         assert all_seqs == [1, 2, 3]
 
+    def test_produce_empty_active_segment_without_sidecar(self, tmp_path):
+        """An empty active segment and a missing sidecar do not restart _seq."""
+        s = brooklet.open(tmp_path)
+        for _ in range(5):
+            s.produce("topic", {"type": "a"})
+        (tmp_path / "topic" / "data-0002.jsonl").touch()
+        (tmp_path / ".brooklet" / "seq" / "topic.json").unlink()
+
+        s.produce("topic", {"type": "b"})
+
+        assert [e["_seq"] for e in s.read("topic")] == [1, 2, 3, 4, 5, 6]
+
+    def test_produce_rotation_with_sidecar_one_behind(self, tmp_path):
+        """A sidecar left stale by a crash does not repeat a _seq across a rotation."""
+        s = brooklet.open(tmp_path)
+        for _ in range(3):
+            s.produce("topic", {"type": "a"})
+        write_next_seq(tmp_path / ".brooklet", "topic", 3)
+
+        s.produce("topic", {"type": "b"}, max_segment_bytes=1)
+
+        assert [e["_seq"] for e in s.read("topic")] == [1, 2, 3, 4]
+
 
 class TestLegacyMigration:
     """Tests for migration of legacy data.jsonl files."""
+
+    def test_produce_legacy_migration_continues_seq(self, tmp_path):
+        """The first event after migration is numbered after the archived ones."""
+        topic_dir = tmp_path / "legacy"
+        topic_dir.mkdir()
+        (topic_dir / "data.jsonl").write_text('{"_seq": 4}\n{"_seq": 5}\n')
+
+        s = brooklet.open(tmp_path)
+        s.produce("legacy", {"type": "new"})
+
+        assert [e["_seq"] for e in s.read("legacy")] == [4, 5, 6]
+
+    def test_produce_legacy_migration_without_seq(self, tmp_path):
+        """Archived lines without _seq keep their read-time numbers, and new events follow them."""
+        topic_dir = tmp_path / "legacy"
+        topic_dir.mkdir()
+        (topic_dir / "data.jsonl").write_text('{"n": 1}\nCORRUPT\n\n{"n": 2}\n')
+
+        s = brooklet.open(tmp_path)
+        s.produce("legacy", {"n": 3})
+        s.produce("legacy", {"n": 4})
+
+        assert [e["_seq"] for e in s.read("legacy")] == [1, 4, 5, 6]
+        assert [e["_seq"] for e in s.consume("legacy", group="reader")] == [1, 4, 5, 6]
 
     def test_produce_legacy_migration(self, tmp_path):
         """If data.jsonl exists (no segments), it is renamed to data-0000.jsonl."""
