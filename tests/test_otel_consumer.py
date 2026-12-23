@@ -264,7 +264,7 @@ class TestScanLogs:
         logs_dir = tmp_path / "logs"
         logs_dir.mkdir()
         (logs_dir / "2026-04-18.jsonl").write_text(
-            "not-valid-json\n" + json.dumps(make_log_event(message="valid")) + "\n"
+            "not-valid-json\n[1, 2]\n" + json.dumps(make_log_event(message="valid")) + "\n"
         )
 
         with caplog.at_level(logging.WARNING, logger="brooklet.contrib.otel"):

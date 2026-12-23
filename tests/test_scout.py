@@ -248,7 +248,7 @@ class TestParseFileEvents:
         path.write_text(
             json.dumps({"type": "user", "timestamp": "2026-03-15T02:00:00Z", "sessionId": "x"})
             + "\n"
-            + "THIS IS NOT JSON\n"
+            + "THIS IS NOT JSON\n[1, 2]\n"
             + json.dumps({"type": "user", "timestamp": "2026-03-15T02:01:00Z", "sessionId": "x"})
             + "\n"
         )

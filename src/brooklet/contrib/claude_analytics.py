@@ -203,6 +203,9 @@ def _parse_file_events(filepath: str) -> list[dict]:
                 except json.JSONDecodeError:
                     skipped_lines += 1
                     continue
+                if not isinstance(raw, dict):
+                    skipped_lines += 1
+                    continue
                 parsed = parse_session_event(raw)
                 if parsed is not None:
                     events.append(parsed)
