@@ -1,10 +1,13 @@
 # ABOUTME: Tests for consumer follow mode — tailing JSONL files for new events
 # ABOUTME: Covers catch-up, append detection, offset persistence, and glob+follow
 
+import contextlib
 import json
 import logging
 import threading
 import time
+
+import pytest
 
 from brooklet.core.consumer import Consumer
 
@@ -214,7 +217,7 @@ class TestConsumerFollow:
         c1.close()
 
         offset_after_batch = load(offsets_dir, "test", "glob-follow-persist")
-        assert offset_after_batch > 0
+        assert offset_after_batch == {str(p): p.stat().st_size for p in d.iterdir()}
 
         # Second pass: follow mode, should only get new events
         events_seen = []
@@ -395,3 +398,90 @@ class TestObserverJoinTimeout:
         # not tested here because reliably simulating a hung watchdog thread
         # without mocks is impractical. This is an accepted pragmatic gap.
         assert not any("did not stop" in r.message for r in caplog.records)
+
+
+class TestGlobFollowDelivery:
+    """Glob follow delivers each event once, however the change is noticed."""
+
+    def _write(self, path, *types):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as f:
+            f.writelines(json.dumps({"type": t}) + "\n" for t in types)
+
+    def _consumer(self, pattern, offsets_dir, follow=True):
+        return Consumer(
+            path=str(pattern),
+            mode="glob",
+            group="g",
+            topic="t",
+            offsets_dir=offsets_dir,
+            follow=follow,
+        )
+
+    def _follow(self, consumer, expected, then):
+        """Follow until `expected` events arrive, calling `then` after the first."""
+        seen = []
+        give_up = threading.Timer(3, consumer.close)
+        give_up.start()
+        for event in consumer:
+            seen.append(event["type"])
+            if len(seen) == 1:
+                then()
+            if len(seen) == expected:
+                break
+        give_up.cancel()
+        consumer.close()
+        return seen
+
+    @pytest.mark.parametrize("names", [("data-0001", "data-0002"), ("a", "b")])
+    def test_polled_events_are_not_redelivered(self, tmp_path, offsets_dir, monkeypatch, names):
+        monkeypatch.setattr(Consumer, "_observe", lambda *_: contextlib.nullcontext())
+        first, second = (tmp_path / f"{name}.jsonl" for name in names)
+        self._write(first, "one")
+
+        def later():
+            self._write(second, "two")
+
+        pattern = tmp_path / "*.jsonl"
+        assert self._follow(self._consumer(pattern, offsets_dir), 2, later) == ["one", "two"]
+        assert list(self._consumer(pattern, offsets_dir, follow=False)) == []
+
+    def test_event_written_in_two_chunks_is_delivered_whole(self, tmp_path, offsets_dir):
+        path = tmp_path / "a.jsonl"
+        self._write(path, "one")
+        head, tail = b'{"type": "caf\xc3', b'\xa9"}\n'
+
+        with open(path, "ab") as f:
+            f.write(head)
+        batch = self._consumer(tmp_path / "*.jsonl", offsets_dir, follow=False)
+        assert [e["type"] for e in batch] == ["one"]
+
+        with open(path, "ab") as f:
+            f.write(tail)
+        batch = self._consumer(tmp_path / "*.jsonl", offsets_dir, follow=False)
+        assert [e["type"] for e in batch] == ["café"]
+
+    def test_last_line_without_a_newline_is_delivered(self, tmp_path, offsets_dir):
+        (tmp_path / "a.jsonl").write_text('{"type": "one"}')
+
+        batch = self._consumer(tmp_path / "*.jsonl", offsets_dir, follow=False)
+        assert [e["type"] for e in batch] == ["one"]
+
+    def test_new_file_below_a_wildcard_directory_is_delivered(self, tmp_path, offsets_dir):
+        self._write(tmp_path / "p1" / "a.jsonl", "one")
+
+        def later():
+            self._write(tmp_path / "p2" / "b.jsonl", "two")
+
+        consumer = self._consumer(tmp_path / "*" / "*.jsonl", offsets_dir)
+        assert self._follow(consumer, 2, later) == ["one", "two"]
+
+    def test_unnumbered_file_joining_segments_keeps_their_positions(self, tmp_path, offsets_dir):
+        self._write(tmp_path / "data-0001.jsonl", "one")
+
+        def later():
+            self._write(tmp_path / "extra.jsonl", "two")
+
+        pattern = tmp_path / "*.jsonl"
+        assert self._follow(self._consumer(pattern, offsets_dir), 2, later) == ["one", "two"]
+        assert list(self._consumer(pattern, offsets_dir, follow=False)) == []

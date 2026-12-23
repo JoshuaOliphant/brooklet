@@ -5,7 +5,9 @@ import bisect
 import contextlib
 import fnmatch
 import glob as glob_module
+import json
 import logging
+import os
 import sys
 import warnings
 from collections.abc import Iterator
@@ -13,7 +15,7 @@ from pathlib import Path
 
 from brooklet.contrib import otel
 from brooklet.core.envelope import SeqTracker
-from brooklet.core.types import Event, GlobOffset, Mode, SingleFileOffset
+from brooklet.core.types import Event, GlobOffset, Mode, PathOffset, SingleFileOffset
 from brooklet.storage import segments
 from brooklet.storage.offsets import load, save
 
@@ -32,6 +34,17 @@ def _drain_queue(q) -> None:
         q.get_nowait()
 
 
+def _is_partial(line: bytes) -> bool:
+    """Tell a line still being written from a last line that lacks a newline."""
+    if line.endswith(b"\n"):
+        return False
+    try:
+        json.loads(line)
+    except ValueError:
+        return True
+    return False
+
+
 def _find_start_index(segment_numbers: list[int], target_segment: int) -> int:
     """Find the file index to start reading from using binary search.
 
@@ -41,11 +54,19 @@ def _find_start_index(segment_numbers: list[int], target_segment: int) -> int:
     return bisect.bisect_left(segment_numbers, target_segment)
 
 
+def _literal_ancestor(pattern: str) -> Path:
+    """Return the deepest directory in a glob pattern that has no wildcard."""
+    directory = Path(pattern).parent
+    while glob_module.has_magic(str(directory)):
+        directory = directory.parent
+    return directory
+
+
 class _GlobCatchUp:
-    """Reads all unread events across glob-matched files, tracking a GlobOffset.
+    """Reads all unread events across glob-matched files, tracking an offset.
 
     Owns its own coordination state — the active file handle and the running
-    GlobOffset — so the mid-file position can be captured internally when the
+    offset — so the mid-file position can be captured internally when the
     generator is torn down mid-iteration (KeyboardInterrupt/GeneratorExit from
     a supervisor). Callers read the offset reached so far via `.offset` after
     (or during) iteration, instead of the state machine reaching back into a
@@ -53,8 +74,8 @@ class _GlobCatchUp:
 
     For files following the data-NNNN.jsonl naming convention, uses segment
     numbers and binary search to find the starting position; this correctly
-    handles gaps from segment deletion/compaction. For other glob sources,
-    falls back to positional indexing.
+    handles gaps from segment deletion/compaction. Other glob sources have no
+    dependable file order, so each file's position is tracked by path.
 
     `file_positions` is the shared follow-mode buffer owned by the calling
     Consumer: during follow mode this unit seeds it with each file's end
@@ -64,7 +85,7 @@ class _GlobCatchUp:
     def __init__(
         self,
         *,
-        offset: GlobOffset,
+        offset: GlobOffset | PathOffset,
         follow: bool,
         topic: str,
         group: str,
@@ -82,8 +103,8 @@ class _GlobCatchUp:
         self._active_file = None
 
     @property
-    def offset(self) -> GlobOffset:
-        """The GlobOffset reached so far (advanced live during iteration)."""
+    def offset(self) -> GlobOffset | PathOffset:
+        """The offset reached so far (advanced live during iteration)."""
         return self._offset
 
     def events(self, files: list[str]) -> Iterator[Event]:
@@ -92,7 +113,13 @@ class _GlobCatchUp:
             self._handle_no_files()
             return
 
-        segment_numbers, start_idx, start_byte_offset = self._plan(files)
+        numbers = [segments.parse_number(f) for f in files]
+        if isinstance(self._offset, PathOffset) or None in numbers:
+            yield from self._read_by_path(files)
+            return
+
+        segment_numbers = [n for n in numbers if n is not None]
+        start_idx, start_byte_offset = self._plan(segment_numbers)
 
         for i, filepath in enumerate(files):
             if i < start_idx:
@@ -102,7 +129,9 @@ class _GlobCatchUp:
             yield from self._read_file(files, segment_numbers, i, filepath, seek)
 
     def _handle_no_files(self) -> None:
-        """Reset a non-zero offset (with a logged error) when nothing matched."""
+        """Reset a non-zero GlobOffset (with a logged error) when nothing matched."""
+        if isinstance(self._offset, PathOffset):
+            return
         if self._offset.segment_number != 0 or self._offset.byte_offset != 0:
             logger.error(
                 "Glob matched no files but offset is non-zero "
@@ -115,41 +144,70 @@ class _GlobCatchUp:
             )
             self._offset = GlobOffset(segment_number=0, byte_offset=0)
 
-    def _plan(self, files: list[str]) -> tuple[list[int], int, int]:
-        """Resolve (segment_numbers, start_idx, start_byte_offset) for `files`."""
-        parsed = [segments.parse_number(f) for f in files]
-        if all(sn is not None for sn in parsed):
-            # Segment-number-based lookup via binary search — stable across deletion
-            segment_numbers: list[int] = [sn for sn in parsed if sn is not None]
-            start_idx = _find_start_index(segment_numbers, self._offset.segment_number)
-            # Only apply saved byte_offset if the target segment is exactly the saved one
-            if start_idx < len(files) and segment_numbers[start_idx] == self._offset.segment_number:
-                start_byte_offset = self._offset.byte_offset
-            else:
-                start_byte_offset = 0
-            return segment_numbers, start_idx, start_byte_offset
-        return self._plan_positional(files)
+    def _plan(self, segment_numbers: list[int]) -> tuple[int, int]:
+        """Resolve (start_idx, start_byte_offset) for the matched segments."""
+        assert isinstance(self._offset, GlobOffset)
+        start_idx = _find_start_index(segment_numbers, self._offset.segment_number)
+        # The saved byte offset means nothing in any other segment.
+        if (
+            start_idx < len(segment_numbers)
+            and segment_numbers[start_idx] == self._offset.segment_number
+        ):
+            return start_idx, self._offset.byte_offset
+        return start_idx, 0
 
-    def _plan_positional(self, files: list[str]) -> tuple[list[int], int, int]:
-        """Positional fallback for external glob sources not using segment names."""
-        segment_numbers = list(range(len(files)))
-        start_idx = self._offset.segment_number
-        start_byte_offset = self._offset.byte_offset
+    def _read_by_path(self, files: list[str]) -> Iterator[Event]:
+        """Yield unread events from each file, tracking its position by path."""
+        if isinstance(self._offset, GlobOffset):
+            self._offset = self._from_file_index(files, self._offset)
+        positions = self._offset.positions
+        for gone in positions.keys() - set(files):
+            del positions[gone]
 
-        if start_idx >= len(files):
+        for filepath in files:
+            try:
+                f = open(filepath, "rb")  # noqa: SIM115
+            except OSError as e:
+                self._warn_unopened(filepath, e)
+                continue
+            with f:
+                f.seek(positions.get(filepath, 0))
+                try:
+                    yield from self._read_lines(f)
+                finally:
+                    positions[filepath] = f.tell()
+            if self._follow:
+                self._file_positions[filepath] = positions[filepath]
+
+    def _from_file_index(self, files: list[str], saved: GlobOffset) -> PathOffset:
+        """Convert a saved offset that counts files in sorted order."""
+        index = saved.segment_number
+        if index >= len(files):
             logger.error(
-                "Saved segment_number %d is out of bounds (only %d files matched). "
+                "Saved file index %d is out of bounds (only %d files matched). "
                 "Files may have been added or removed between sessions. "
                 "Resetting to start of all files (topic=%s, group=%s).",
-                start_idx,
+                index,
                 len(files),
                 self._topic,
                 self._group,
             )
-            start_idx = 0
-            start_byte_offset = 0
-            self._offset = GlobOffset(segment_number=0, byte_offset=0)
-        return segment_numbers, start_idx, start_byte_offset
+            return PathOffset()
+        positions = {}
+        for filepath in files[:index]:
+            with contextlib.suppress(OSError):
+                positions[filepath] = Path(filepath).stat().st_size
+        positions[files[index]] = saved.byte_offset
+        return PathOffset(positions)
+
+    def _warn_unopened(self, filepath: str, error: OSError) -> None:
+        logger.warning(
+            "Cannot open file %s during catch-up (topic=%s, group=%s): %s",
+            filepath,
+            self._topic,
+            self._group,
+            error,
+        )
 
     def _record_skipped(self, filepath: str) -> None:
         """Record a skipped file's size in the follow-mode position buffer."""
@@ -183,15 +241,9 @@ class _GlobCatchUp:
     ) -> Iterator[Event]:
         """Yield events from one file, advancing the offset past it when done."""
         try:
-            f = open(filepath)  # noqa: SIM115
+            f = open(filepath, "rb")  # noqa: SIM115
         except OSError as e:
-            logger.warning(
-                "Cannot open file %s during catch-up (topic=%s, group=%s): %s",
-                filepath,
-                self._topic,
-                self._group,
-                e,
-            )
+            self._warn_unopened(filepath, e)
             self._offset = self._advance(files, segment_numbers, i)
             return
 
@@ -277,7 +329,7 @@ class _SingleFileReader:
 
     def events(self) -> Iterator[Event]:
         """Yield unread lines, capturing the final byte position on teardown."""
-        f = open(self._path)  # noqa: SIM115
+        f = open(self._path, "rb")  # noqa: SIM115
         self._file = f
         try:
             f.seek(self._offset.byte_offset)
@@ -361,25 +413,32 @@ class Consumer:
         # the reader's live file position from another thread; None otherwise.
         self._single_reader: _SingleFileReader | None = None
         # Set for the duration of glob catch-up so close() can read the live
-        # GlobOffset reached so far from another thread; None outside catch-up
+        # offset reached so far from another thread; None outside catch-up
         # (before it starts, and during glob-follow tailing where self._offset
         # is already current). Mirrors self._single_reader.
         self._glob_catch_up: _GlobCatchUp | None = None
         self._observer = None
 
-        self._offset: SingleFileOffset | GlobOffset = self._load_offset()
+        self._offset: SingleFileOffset | GlobOffset | PathOffset = self._load_offset()
         # Shared follow-mode buffer: _GlobCatchUp seeds each file's end
         # position here during catch-up so the tailing loop can resume from it.
         self._file_positions: dict[str, int] = {}
+        self._unreadable: set[str] = set()
+        self.source_path: str | None = None
+        """The file the most recently yielded event was read from."""
 
-    def _load_offset(self) -> SingleFileOffset | GlobOffset:
+    def _load_offset(self) -> SingleFileOffset | GlobOffset | PathOffset:
         """Load offset from storage, returning the appropriate typed offset."""
         raw = load(self._offsets_dir, self._group, self._topic)
+        if isinstance(raw, dict):
+            return PathOffset.decode(raw)
         if self._mode == "glob":
             return GlobOffset.decode(raw)
         return SingleFileOffset.decode(raw)
 
-    def _save_offset(self, offset: SingleFileOffset | GlobOffset | None = None) -> None:
+    def _save_offset(
+        self, offset: SingleFileOffset | GlobOffset | PathOffset | None = None
+    ) -> None:
         """Persist an offset to storage.
 
         If `offset` is None, saves the current in-memory `self._offset`.
@@ -390,7 +449,7 @@ class Consumer:
         target = self._offset if offset is None else offset
         save(self._offsets_dir, self._group, self._topic, target.encode())
 
-    def _persist_offset(self, candidate: SingleFileOffset | GlobOffset) -> None:
+    def _persist_offset(self, candidate: SingleFileOffset | GlobOffset | PathOffset) -> None:
         """Persist `candidate` at teardown, reporting — not raising — on OSError.
 
         The single home for how brooklet survives an offset-save failure when a
@@ -488,7 +547,7 @@ class Consumer:
         only guards the nonexistent-file case, exposes the reader to close() for
         the duration of the read, and persists the position the reader reached.
         """
-        path = Path(self._path).expanduser()
+        path = Path(self._path)
         if not path.exists():
             warnings.warn(
                 f"Source file does not exist: {path} "
@@ -522,20 +581,24 @@ class Consumer:
             self._single_reader = None
 
     def _read_lines(self, f):
-        """Read and yield all available lines from a file handle.
+        """Read and yield all available lines from a binary file handle.
 
         Uses readline() instead of iteration to keep tell() available.
         """
         count = 0
+        self.source_path = f.name
         try:
             while True:
                 line = f.readline()
                 if not line:
                     break
+                if _is_partial(line):
+                    f.seek(-len(line), os.SEEK_CUR)
+                    break
                 # SeqTracker preserves any valid persisted _seq and supplies a
                 # high-water-mark fallback only for legacy/external lines that
                 # carry none — keeping _seq monotonic across mixed sources.
-                event = self._seq_tracker.wrap(line)
+                event = self._seq_tracker.wrap(line.decode())
                 if event is not None:
                     count += 1
                     yield event
@@ -559,7 +622,7 @@ class Consumer:
         position captured on interruption — is synced back into `self._offset`
         so the callers' `finally` blocks persist it.
         """
-        assert isinstance(self._offset, GlobOffset)
+        assert isinstance(self._offset, GlobOffset | PathOffset)
 
         catch_up = _GlobCatchUp(
             offset=self._offset,
@@ -607,87 +670,78 @@ class Consumer:
 
         from watchdog.events import FileSystemEventHandler
 
-        assert isinstance(self._offset, GlobOffset)
-
         # Phase 1: catch-up on existing files
         files = sorted(glob_module.glob(self._path))
         yield from self._catch_up_glob(files)
         self._save_offset()
 
-        # Phase 2: tail using watchdog on the parent directory
+        # Phase 2: tail, waking early when watchdog reports a change
         glob_pattern = self._path
-        watch_dir = str(Path(self._path).parent)
         event_queue = queue.Queue()
 
         class GlobHandler(FileSystemEventHandler):
             def on_modified(self, event):
                 if not event.is_directory and fnmatch.fnmatch(event.src_path, glob_pattern):
-                    event_queue.put(("modified", event.src_path))
+                    event_queue.put(True)
 
-            def on_created(self, event):
-                if not event.is_directory and fnmatch.fnmatch(event.src_path, glob_pattern):
-                    event_queue.put(("created", event.src_path))
+            on_created = on_modified
 
-        with self._observe(watch_dir, GlobHandler()):
+        with self._observe(str(_literal_ancestor(glob_pattern)), GlobHandler()):
             try:
                 while not self._closed:
-                    try:
-                        action, filepath = event_queue.get(timeout=0.5)
-                    except queue.Empty:
-                        # Poll all known files even without a watchdog event —
-                        # macOS FSEvents coalesces rapid writes.
-                        for filepath in list(self._file_positions):
-                            known_pos = self._file_positions.get(filepath, 0)
-                            try:
-                                with open(filepath) as f:
-                                    f.seek(known_pos)
-                                    yield from self._read_lines(f)
-                                    self._file_positions[filepath] = f.tell()
-                            except OSError:
-                                pass
-                        continue
+                    with contextlib.suppress(queue.Empty):
+                        event_queue.get(timeout=0.5)
+                    _drain_queue(event_queue)
 
-                    # Drain the queue to batch process notifications. The queue
-                    # only has one producer (the watchdog handler), so empty() is
-                    # reliable here — get_nowait() cannot race against a remover.
-                    pending = [(action, filepath)]
-                    while not event_queue.empty():
-                        pending.append(event_queue.get_nowait())
-
-                    for _action, filepath in pending:
-                        known_pos = self._file_positions.get(filepath, 0)
-
-                        try:
-                            with open(filepath) as f:
-                                f.seek(known_pos)
-                                yield from self._read_lines(f)
-                                self._file_positions[filepath] = f.tell()
-                        except OSError as e:
-                            logger.warning(
-                                "Skipping file %s during glob+follow (topic=%s, group=%s): %s",
-                                filepath,
-                                self._topic,
-                                self._group,
-                                e,
-                            )
-                            continue
-
-                        # Update GlobOffset: use segment number if the file follows
-                        # the data-NNNN.jsonl convention, otherwise use positional index
-                        seg_num = segments.parse_number(filepath)
-                        if seg_num is None:
-                            all_files = sorted(self._file_positions.keys())
-                            seg_num = all_files.index(filepath)
-                        self._offset = GlobOffset(
-                            segment_number=seg_num,
-                            byte_offset=self._file_positions[filepath],
-                        )
-
-                    self._save_offset()
+                    # Match the pattern again on every wakeup: macOS FSEvents
+                    # coalesces rapid writes, and the observer does not see
+                    # directories below a wildcard.
+                    before = self._offset.encode()
+                    for filepath in sorted(glob_module.glob(glob_pattern)):
+                        yield from self._read_appended(filepath)
+                    if self._offset.encode() != before:
+                        self._save_offset()
             finally:
                 # Runs before _observe stops the observer, preserving the
                 # save-then-stop order the previous explicit finally had.
                 self._save_offset()
+
+    def _read_appended(self, filepath: str) -> Iterator[Event]:
+        """Yield what a tailed file gained since it was last read."""
+        known = self._file_positions.get(filepath, 0)
+        try:
+            if Path(filepath).stat().st_size <= known:
+                return
+            with open(filepath, "rb") as f:
+                f.seek(known)
+                try:
+                    yield from self._read_lines(f)
+                finally:
+                    self._file_positions[filepath] = f.tell()
+                    self._advance_tail(filepath)
+            self._unreadable.discard(filepath)
+        except OSError as e:
+            if filepath not in self._unreadable:
+                self._unreadable.add(filepath)
+                logger.warning(
+                    "Skipping file %s during glob+follow (topic=%s, group=%s): %s",
+                    filepath,
+                    self._topic,
+                    self._group,
+                    e,
+                )
+
+    def _advance_tail(self, filepath: str) -> None:
+        """Move the offset past what was just read from a tailed file."""
+        position = self._file_positions[filepath]
+        segment = segments.parse_number(filepath)
+        if isinstance(self._offset, PathOffset):
+            self._offset.positions[filepath] = position
+        elif segment is None:
+            self._offset = PathOffset(dict(self._file_positions))
+        else:
+            reached = GlobOffset(segment_number=segment, byte_offset=position)
+            self._offset = max(self._offset, reached, key=lambda o: o.encode())
 
     def close(self) -> None:
         """Stop the consumer and save the current offset."""
@@ -702,14 +756,14 @@ class Consumer:
             if handle is not None and not handle.closed:
                 self._offset = SingleFileOffset(byte_offset=handle.tell())
                 self._save_offset()
-            elif isinstance(self._offset, GlobOffset):
-                # Read the live GlobOffset: during catch-up it lives on the
+            elif isinstance(self._offset, GlobOffset | PathOffset):
+                # Read the live offset: during catch-up it lives on the
                 # active _GlobCatchUp unit (self._offset is still the stale
                 # pre-catch-up value until _catch_up_glob's finally syncs it
                 # back); outside catch-up (before it starts, or during
                 # glob-follow tailing) self._offset is already current.
                 live = self._glob_catch_up.offset if self._glob_catch_up else self._offset
-                if live.encode() > 0:
+                if live.encode():
                     self._offset = live
                     self._save_offset()
         finally:

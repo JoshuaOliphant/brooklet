@@ -25,6 +25,26 @@ class TestRegistry:
         assert source["path"] == "/tmp/sessions/*.jsonl"
         assert source["mode"] == "glob"
 
+    def test_register_resolves_home_and_relative_paths(self, brooklet_dir, tmp_path, monkeypatch):
+        """Stored paths do not depend on where the process runs later."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.chdir(tmp_path)
+        reg = Registry(brooklet_dir)
+        reg.register("home", path="~/logs/*.jsonl", mode="glob")
+        reg.register("relative", path="events.jsonl", mode="single-file")
+
+        assert reg.get("home")["path"] == str(tmp_path / "home" / "logs" / "*.jsonl")
+        assert reg.get("relative")["path"] == str(tmp_path / "events.jsonl")
+
+    def test_get_expands_home_in_a_stored_path(self, brooklet_dir, tmp_path, monkeypatch):
+        """Registries written with a literal ~ stay readable."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (brooklet_dir / "sources.json").write_text(
+            '{"t": {"path": "~/events.jsonl", "mode": "single-file"}}'
+        )
+
+        assert Registry(brooklet_dir).get("t")["path"] == str(tmp_path / "events.jsonl")
+
     def test_register_persists(self, brooklet_dir):
         """Registration survives a new Registry instance."""
         reg1 = Registry(brooklet_dir)

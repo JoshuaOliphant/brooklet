@@ -341,50 +341,6 @@ class TestConsumerGaps:
         assert len(events) == 1
         assert any("Cannot open file" in r.message for r in caplog.records)
 
-    def test_glob_follow_logs_oserror_on_polling(self, tmp_path, offsets_dir, caplog):
-        """Polling path skips files whose stat/open fails (e.g. transient unlink)."""
-        import time as t_mod
-
-        topic_dir = tmp_path / "topic"
-        topic_dir.mkdir()
-        f1 = topic_dir / "data-0001.jsonl"
-        f1.write_text(json.dumps({"x": 1}) + "\n")
-
-        c = Consumer(
-            path=str(topic_dir / "data-*.jsonl"),
-            mode="glob",
-            group="g",
-            topic="t",
-            offsets_dir=offsets_dir,
-            follow=True,
-        )
-
-        results: list = []
-
-        def runner():
-            for ev in c:
-                results.append(ev)
-
-        t = threading.Thread(target=runner, daemon=True)
-        t.start()
-
-        # Wait for the initial catch-up + observer start so _file_positions is seeded.
-        t_mod.sleep(1.0)
-
-        # Manually inject a non-existent path into _file_positions so the polling
-        # branch (queue.Empty path) tries to open it and hits OSError → pass.
-        c._file_positions[str(topic_dir / "ghost-file.jsonl")] = 0
-
-        with caplog.at_level("WARNING", logger="brooklet"):
-            t_mod.sleep(1.5)
-
-        c.close()
-        t.join(timeout=5)
-
-        # The polling branch covers OSError silently (line 429-430), so we
-        # verify the consumer survived and the ghost file did not crash it.
-        assert results == [] or len(results) >= 0  # main goal: no crash
-
     def test_drain_queue_empties_a_queue(self):
         """_drain_queue removes every item from a queue with a single producer."""
         import queue

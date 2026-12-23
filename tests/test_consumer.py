@@ -345,9 +345,7 @@ class TestConsumerBatch:
 
         # Verify persisted offset reflects consumption of both files
         raw = load(offsets_dir, "test", "stale-idx")
-        persisted = GlobOffset.decode(raw)
-        assert persisted.segment_number == 1
-        assert persisted.byte_offset > 0
+        assert raw == {str(p): p.stat().st_size for p in dir_.iterdir()}
 
     def test_glob_file_removed_between_sessions(self, tmp_path, offsets_dir, caplog):
         """When files are removed between sessions, stale index is detected."""
@@ -396,9 +394,7 @@ class TestConsumerBatch:
 
         # Verify persisted offset reflects consumption of remaining files
         raw = load(offsets_dir, "test", "removed")
-        persisted = GlobOffset.decode(raw)
-        assert persisted.segment_number == 1
-        assert persisted.byte_offset > 0
+        assert raw == {str(p): p.stat().st_size for p in dir_.iterdir()}
 
     def test_glob_empty_files_with_stale_offset_resets(self, tmp_path, offsets_dir, caplog):
         """Stale offset with no matching files resets to 0 and logs error."""
@@ -509,7 +505,6 @@ class TestConsumerOffsetSaveDurability:
 
     def test_glob_batch_saves_offset_on_exception_midway(self, tmp_path, offsets_dir):
         """Glob batch consumer must persist offset when iteration raises mid-flight."""
-        from brooklet.core.types import GlobOffset
         from brooklet.storage.offsets import load
 
         dir_ = tmp_path / "sessions"
@@ -540,17 +535,13 @@ class TestConsumerOffsetSaveDurability:
                     # the generator is still mid-iteration.
                     raise RuntimeError("simulated interrupt")
 
-        # Offset file must exist with non-zero GlobOffset state so that a
-        # restart can resume where we left off.
+        # A restart must resume after the two events already delivered.
         raw = load(offsets_dir, "test", "glob-interrupt")
-        assert raw > 0
-        persisted = GlobOffset.decode(raw)
-        assert persisted.byte_offset > 0 or persisted.segment_number > 0
+        assert raw == {str(dir_ / "a.jsonl"): (dir_ / "a.jsonl").stat().st_size}
 
     def test_glob_batch_saves_offset_without_explicit_close(self, tmp_path, offsets_dir):
         """Exhausting a glob batch iterator must save the offset via finally,
         even when the caller never calls close()."""
-        from brooklet.core.types import GlobOffset
         from brooklet.storage.offsets import load
 
         dir_ = tmp_path / "sessions"
@@ -575,9 +566,7 @@ class TestConsumerOffsetSaveDurability:
         assert len(events) == 2
 
         raw = load(offsets_dir, "test", "glob-exhaust")
-        persisted = GlobOffset.decode(raw)
-        assert persisted.segment_number == 1
-        assert persisted.byte_offset > 0
+        assert raw == {str(p): p.stat().st_size for p in dir_.iterdir()}
 
     def test_single_file_batch_saves_offset_without_explicit_close(self, sample_jsonl, offsets_dir):
         """Exhausting a single-file iterator must save the offset via finally,
@@ -785,8 +774,8 @@ class TestConsumerSegmentSearch:
         assert "s3" in types
         assert "s5" in types
 
-    def test_fallback_to_positional_for_non_segment_files(self, tmp_path, offsets_dir):
-        """Files like a.jsonl, b.jsonl that don't match data-NNNN.jsonl use positional indexing."""
+    def test_saved_file_index_is_honored_for_non_segment_files(self, tmp_path, offsets_dir):
+        """An offset saved as an index into a.jsonl, b.jsonl resumes at that file."""
         from brooklet.core.types import GlobOffset
         from brooklet.storage.offsets import save
 
@@ -796,7 +785,7 @@ class TestConsumerSegmentSearch:
             with open(dir_ / name, "w") as f:
                 f.write(json.dumps(event) + "\n")
 
-        # segment_number=1 means positional index 1 (b.jsonl) for non-segment files
+        # Index 1 is b.jsonl
         offset = GlobOffset(segment_number=1, byte_offset=0)
         save(offsets_dir, "test", "positional", offset.encode())
 
@@ -809,10 +798,7 @@ class TestConsumerSegmentSearch:
         )
         events = list(consumer)
 
-        # Positional fallback: skip index 0 (a.jsonl), read from index 1 (b.jsonl)
-        types = [e["type"] for e in events]
-        assert "a" not in types
-        assert "b" in types
+        assert [e["type"] for e in events] == ["b"]
 
     def test_segment_offset_stable_across_deletion(self, tmp_path, offsets_dir):
         """Delete segment 1 from [1,2,3], consumer at segment_number=2 still finds segment 2."""
@@ -1105,3 +1091,77 @@ class TestSingleFileReaderUnit:
 
         assert reader.offset.byte_offset > 0
         assert reader.file_handle is None
+
+
+class TestGlobPathOffsets:
+    """Globs whose files are not numbered segments keep a position per file."""
+
+    def _write(self, path, *types):
+        with open(path, "a") as f:
+            f.writelines(json.dumps({"type": t}) + "\n" for t in types)
+
+    def _read(self, tmp_path, offsets_dir):
+        consumer = Consumer(
+            path=str(tmp_path / "*.jsonl"),
+            mode="glob",
+            group="g",
+            topic="t",
+            offsets_dir=offsets_dir,
+        )
+        return [e["type"] for e in consumer]
+
+    def test_added_file_neither_hides_nor_repeats_events(self, tmp_path, offsets_dir):
+        self._write(tmp_path / "b.jsonl", "b1")
+        self._write(tmp_path / "c.jsonl", "c1")
+        assert self._read(tmp_path, offsets_dir) == ["b1", "c1"]
+
+        self._write(tmp_path / "a.jsonl", "a1")
+        self._write(tmp_path / "b.jsonl", "b2")
+
+        assert self._read(tmp_path, offsets_dir) == ["a1", "b2"]
+        assert self._read(tmp_path, offsets_dir) == []
+
+    def test_removed_file_neither_hides_nor_repeats_events(self, tmp_path, offsets_dir):
+        for name in ("a", "b", "c"):
+            self._write(tmp_path / f"{name}.jsonl", f"{name}1")
+        self._read(tmp_path, offsets_dir)
+
+        (tmp_path / "a.jsonl").unlink()
+        self._write(tmp_path / "d.jsonl", "d1")
+
+        assert self._read(tmp_path, offsets_dir) == ["d1"]
+
+    def test_recreated_file_is_read_from_the_start(self, tmp_path, offsets_dir):
+        self._write(tmp_path / "a.jsonl", "a1")
+        self._write(tmp_path / "b.jsonl", "b1")
+        self._read(tmp_path, offsets_dir)
+        (tmp_path / "a.jsonl").unlink()
+        self._read(tmp_path, offsets_dir)
+
+        self._write(tmp_path / "a.jsonl", "a2")
+
+        assert self._read(tmp_path, offsets_dir) == ["a2"]
+
+    def test_positions_survive_a_glob_that_matches_nothing(self, tmp_path, offsets_dir):
+        path = tmp_path / "a.jsonl"
+        self._write(path, "a1")
+        self._read(tmp_path, offsets_dir)
+        path.rename(tmp_path / "a.away")
+        assert self._read(tmp_path, offsets_dir) == []
+
+        (tmp_path / "a.away").rename(path)
+
+        assert self._read(tmp_path, offsets_dir) == []
+
+    def test_saved_file_index_keeps_later_events(self, tmp_path, offsets_dir):
+        """Converting an index offset keeps the byte position inside its file."""
+        from brooklet.core.types import GlobOffset
+        from brooklet.storage.offsets import save
+
+        self._write(tmp_path / "a.jsonl", "a1")
+        self._write(tmp_path / "b.jsonl", "b1")
+        read = (tmp_path / "b.jsonl").stat().st_size
+        save(offsets_dir, "g", "t", GlobOffset(segment_number=1, byte_offset=read).encode())
+        self._write(tmp_path / "b.jsonl", "b2")
+
+        assert self._read(tmp_path, offsets_dir) == ["b2"]

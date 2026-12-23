@@ -52,11 +52,8 @@ for event in consumer:
 ### Glob mode (multiple files)
 
 ```python
-import os
-
 # Register a glob pattern — all matching files are consumed in sorted order.
-# Glob patterns are matched verbatim, so expand `~` yourself.
-stream.register("sessions", path=os.path.expanduser("~/.claude/projects/*/*.jsonl"), mode="glob")
+stream.register("sessions", path="~/.claude/projects/*/*.jsonl", mode="glob")
 for event in stream.consume("sessions", group="analytics"):
     print(event["_seq"], event.get("type"))
 
@@ -111,7 +108,7 @@ brooklet register sessions "$HOME/.claude/projects/*/*.jsonl" --mode glob --stre
 brooklet topics --stream-dir ./streams --json
 ```
 
-Glob patterns are stored verbatim and matched later, so `~` is not expanded — write `$HOME` inside double quotes, which lets the shell substitute the home directory while leaving the `*` wildcards for brooklet.
+Quote glob patterns so the shell leaves the `*` wildcards for brooklet. `~` and relative paths are resolved when you register.
 
 Set `BROOKLET_DIR` to avoid repeating `--stream-dir`:
 
