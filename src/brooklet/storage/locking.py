@@ -9,12 +9,14 @@ from pathlib import Path
 
 from brooklet.core.types import BrookletWriteLockError
 
+# flock exists only on Unix, and is unreliable on NFS and some Docker volume
+# drivers, so stream directories must live on a local filesystem.
+
 
 def _lock_path(brooklet_dir: Path, topic: str) -> Path:
     """Build the lock file path for a topic.
 
-    Sanitizes '/' in topic names to '--' for safe filenames, matching
-    the convention used in offsets.py.
+    Sanitizes '/' in topic names to '--' for safe filenames.
     """
     safe_topic = topic.replace("/", "--")
     return brooklet_dir / "locks" / f"{safe_topic}.lock"

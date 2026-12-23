@@ -116,7 +116,15 @@ def produce(
 @app.command(rich_help_panel="Core Commands")
 def consume(
     topic: Annotated[str, typer.Argument(help="Topic name to consume events from.")],
-    group: Annotated[str, typer.Option(help="Consumer group name for offset tracking.")],
+    group: Annotated[
+        str,
+        typer.Option(
+            help=(
+                "Consumer group name for offset tracking. "
+                "Required, so two readers never share an offset by accident."
+            ),
+        ),
+    ],
     stream_dir: STREAM_DIR_OPTION = Path("."),
     follow: Annotated[bool, typer.Option("--follow", help="Tail for new events.")] = False,
 ) -> None:

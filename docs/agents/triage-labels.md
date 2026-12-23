@@ -15,19 +15,17 @@ see `issue-tracker.md`).
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the
 corresponding label string from this table.
 
-## None of these exist on GitHub yet
+## Four of these do not exist on GitHub yet
 
-The GitHub repo carries only the default label set (`bug`, `enhancement`,
-`documentation`, `good first issue`, …). Create the five triage labels on first
+`wontfix` comes with GitHub's default label set. Create `needs-triage`,
+`needs-info`, `ready-for-agent` and `ready-for-human` on first
 use:
 
 ```bash
 gh label create needs-triage --description "Maintainer needs to evaluate this issue"
 ```
 
-Create the label before using it. Whether `gh issue create --label` errors on a
-missing label or silently drops it is **unverified here** — either way the label
-does not end up on the issue, so creating it first is the reliable path.
+Create the label before using it: `gh issue create --label` fails on a missing one.
 
 These are orthogonal to the kind label and the `**Priority:**` body line, which
 every issue still needs — see `issue-tracker.md`. A triaged bug carries `bug`, a

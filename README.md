@@ -15,7 +15,7 @@ uv tool install brooklet    # as a global CLI tool
 pip install brooklet        # or with pip
 ```
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or newer on macOS or Linux, with stream directories on a local filesystem.
 
 ## Quickstart
 
@@ -84,7 +84,7 @@ Every event gets thin metadata auto-injected:
 |-------|-------------|----------|
 | `_ts` | ISO 8601 timestamp | Set if missing, preserved if present |
 | `_seq` | Topic-monotonic sequence number | Assigned at produce time, preserved on read; lines from external sources that carry none get a monotonic fallback |
-| `_src` | Producer identifier | Set from `source` param or topic name |
+| `_src` | Producer identifier | Preserved if present; otherwise the `source` param or topic name |
 
 The `_` prefix avoids collisions with any producer's payload.
 
@@ -136,7 +136,7 @@ Unlike `consume --follow`, which emits raw JSON envelopes, `watch` writes compac
 
 #### When `watch` earns its complexity
 
-For a single pytest run in one shell, a plain `pytest --tb=line | grep PASS` under Monitor is simpler and you should reach for that first. `watch` only pays its keep when one of these matters:
+For a single pytest run in one shell, a plain `pytest -v --tb=line | grep PASS` under Monitor is simpler and you should reach for that first. `watch` only pays its keep when one of these matters:
 
 1. **Gapless resume across restarts.** `tail -f` gives you "last N lines then follow" out of the box, or "follow from byte 0" with `tail -c +0 -f` — but neither option persists a resume point across restarts, so you either miss events written during the gap or replay everything from the top. Brooklet tracks a byte offset per consumer group, so when Monitor's `TaskStop` kills the process or your session restarts later, `watch` picks up exactly where it left off — no replay, no missed events. This is the killer feature that nothing else in the JSONL-tail design space offers.
 
@@ -144,7 +144,7 @@ For a single pytest run in one shell, a plain `pytest --tb=line | grep PASS` und
 
 3. **Aggregated streams, not raw log lines.** The `scout` and `pytest` adapters transform raw session/reportlog JSONL into derived `SessionStats` / `RunStats` events. `brooklet watch scout/session-stats` shows the aggregation, not the firehose, which keeps Monitor's one-event-per-notification contract useful.
 
-4. **Multi-source fan-in with per-source attribution.** Register several JSONL files as separate topics and the `_src` envelope field tells you which source each event came from when you consume across them. `tail -f file1 file2 file3` interleaves lines with no attribution and no per-file offsets.
+4. **Multi-source fan-in with per-source attribution.** Register several JSONL files as separate topics, run one consumer per topic, and the `_src` envelope field tells you which source each event came from. `tail -f file1 file2 file3` marks the file only with a header line between blocks, and keeps no per-file offsets.
 
 #### Try it: gapless resume in 10 seconds
 
@@ -186,7 +186,7 @@ Brooklet uses [pluggy](https://pluggy.readthedocs.io/) for plugin discovery. Bui
 my-plugin = "my_package.plugin"
 ```
 
-The entry point must resolve to something pluggy can register directly: a module holding `@hookimpl` functions, or a module-level plugin instance. Pointing it at a class leaves the hook methods unbound, so the `brooklet_commands` call fails.
+Import the marker with `from brooklet.cli.plugins import hookimpl`. The entry point must resolve to something pluggy can register directly: a module holding `@hookimpl` functions, or a module-level plugin instance. Pointing it at a class leaves the hook methods unbound, so the `brooklet_commands` call fails.
 
 ### Scout (Claude Code analytics)
 
@@ -194,7 +194,7 @@ The entry point must resolve to something pluggy can register directly: a module
 # Scan all sessions for a project
 brooklet scout scan ~/.claude/projects/-Users-you-your-project/
 
-# Current session only
+# Sessions active in the last 30 minutes (--window changes it)
 brooklet scout scan ~/.claude/projects/-Users-you-your-project/ --current
 
 # Live dashboard
@@ -262,6 +262,7 @@ bash .claude/harness/observability/start.sh
 # Or register manually
 brooklet register otel/logs   ".claude/harness/observability/data/jsonl/logs/*.jsonl"    --mode glob
 brooklet register otel/traces ".claude/harness/observability/data/jsonl/traces/*.jsonl"  --mode glob
+brooklet register otel/metrics ".claude/harness/observability/data/jsonl/metrics/*.jsonl" --mode glob
 
 # Use brooklet watch for live Monitor-compatible tailing
 brooklet watch otel/traces --group agent

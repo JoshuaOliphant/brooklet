@@ -18,12 +18,12 @@ Source layout uses three subpackages so directory names communicate intent (the 
 
 #### `storage/` — persistence layer (everything under `.brooklet/`)
 - `storage/offsets.py` — Byte offset persistence per consumer group
-- `storage/sidecar.py` — Sequence number sidecar cache for O(1) next-seq lookups with crash recovery
+- `storage/sidecar.py` — Sequence number sidecar cache with crash recovery
 - `storage/locking.py` — Topic-level file locking via `fcntl.flock(LOCK_EX|LOCK_NB)` for single-writer enforcement
 - `storage/registry.py` — Maps topic names to sources; supports external (registered) and local (produced)
 - `storage/segments.py` — Single source of truth for the `data-NNNN.jsonl` segment-file naming convention shared by producer and consumer
 - `storage/atomic.py` — `atomic_write_text()`: the crash-safe temp-file-then-`os.replace` write behind every JSON document under `.brooklet/`
-- `storage/names.py` — `validate_safe_name()`: the path-traversal / unsafe-character guard for topic and group names (shared by registry and offsets)
+- `storage/names.py` — `validate_safe_name()`: the path-traversal / unsafe-character guard for registered topic names and group names (shared by registry and offsets)
 
 #### `cli/` — Typer app and plugin loading
 - `cli/app.py` — Unified CLI entry point; Typer app with core commands (`register`, `topics`, `produce`, `consume`, `watch`, `cat`) and plugin loading. The `brooklet` script is declared in `pyproject.toml` as `brooklet.cli.app:main`.
@@ -39,7 +39,11 @@ Source layout uses three subpackages so directory names communicate intent (the 
 - `contrib/topic_tee.py` — `tee_to_topic()`: shared passthrough sink for scan commands' `--output` mode (produce each stat to a topic, warn-not-raise on failure)
 - `contrib/cli_options.py` — Shared `--stream-dir` Typer option definitions: `StreamDirOption` for adapters with an `--output` flag (scout, pytest) and `StreamDirOptionFollowOnly` for adapters without one (otel), so adapters reference one of two definitions instead of each retyping the `Annotated[Path | None, ...]` shape
 
+Adapters share plumbing, not scan or aggregation logic: sessions, test runs and
+OTLP signals differ too much for one abstraction to fit.
+
 ### Key Decisions
+- Library first: the CLI is a thin wrapper, so anything it can do is available from Python
 - `produce()` is in core — consumers that transform and re-emit need a clean write path (DEC-011)
 - Unified topic namespace with auto-registration — `produce()` auto-registers local topics (DEC-012)
 - Source registration maps arbitrary external JSONL paths to topic names (DEC-007)
@@ -49,7 +53,7 @@ Source layout uses three subpackages so directory names communicate intent (the 
 - watchdog for filesystem watching in follow mode (DEC-008)
 - Python 3.12+ minimum (DEC-009)
 - Path-style topic names (`scout/stats`) create nested directories
-- Stream directory resolution: `--stream-dir` flag > `BROOKLET_DIR` env > current directory
+- Stream directory resolution: `--stream-dir` flag > `BROOKLET_DIR` env > current directory (contrib commands default to the source directory instead)
 - Full decision records at `docs/decisions/`
 
 ### Data Layout
@@ -96,10 +100,10 @@ uv run pytest --cov=src/brooklet --cov-report=term-missing   # Coverage
 `contrib/otel.py` only reaches full coverage with the optional OTel SDK
 installed (`uv sync --group otel`); without that group its SDK-dependent
 branches are unexercised. Note `otel` is a dependency group, not an extra —
-`uv sync --extra otel` silently installs nothing.
+`uv sync --extra otel` fails.
 
 ## Conventions
-- All `.py` files start with 2-line `ABOUTME:` comment
+- All `.py` files except `__init__.py` start with 2-line `ABOUTME:` comment
 - TDD: tests first, then minimal implementation
 - Simple over clever — readability is the priority
 - Before adding new tests or fixtures, check for existing ones in `tests/conftest.py`, `tests/pytest_fixtures.py`, `tests/scout_helpers.py`, and `tests/otel_helpers.py` to avoid duplication
@@ -123,7 +127,7 @@ This project tracks work as **GitHub issues** on
 https://github.com/JoshuaOliphant/brooklet/issues, using the `gh` CLI or the
 GitHub MCP tools.
 
-Beads and Forge are both retired here. Ignore any session guidance that says to
+Beads is retired here. Ignore any session guidance that says to
 track work with beads, `bd`, TodoWrite, or markdown checklists — for this project
 that guidance is superseded. `.beads/` is a read-only archive of historical
 issues; do not create or update issues in it.
@@ -137,52 +141,6 @@ issues; do not create or update issues in it.
   reader with no session history can act on one.
 - Use GitHub's own linking for ordering and structure — `Blocked by #7` in the
   body, task lists, and sub-issues where they help.
-
-### Tracker history
-
-Work moved beads → Forge → GitHub. Two archived documents explain the trail:
-
-- `docs/forge/beads-migration.md` — the 43 beads issues triaged before the Forge
-  move (14 carried forward, 3 already done, 25 discarded), with the reasoning for
-  each discard. Read it before wondering where an old `brooklet-xxx` id went.
-- `docs/forge/platform-notes.md` — what was learned about the Forge platform.
-  Archived; it does not describe current practice.
-
-**Issues opened on Forge have not been migrated to GitHub.** Roughly 21 (#1–#21
-in Forge's numbering) were open at the time of the move and are not represented
-on GitHub; GitHub's own numbering starts fresh and already reuses those numbers
-for unrelated PRs and issues. Never read a Forge issue number as a GitHub one.
-`scripts/forge_issue.py` is retained solely to export that backlog, and needs a
-Forge token (`sf auth git-credential joshua-oliphant/brooklet` plus `git config
-forge.repo joshua-oliphant/brooklet`) to run.
-
-## Forge (retired)
-
-This project trialled Forge (smol.ai) as its issue tracker. It has been retired:
-Forge is alpha, and the gaps that mattered — a CI runner that simulates steps
-rather than executing them, a container runner with no Python, an allowlisted
-wiki, silently dropped workflow keys — did not close.
-
-The one remote is GitHub, and it always was:
-
-```
-$ git remote -v
-origin  https://github.com/JoshuaOliphant/brooklet.git (fetch)
-origin  https://github.com/JoshuaOliphant/brooklet.git (push)
-```
-
-There is no `forge` remote and no mirroring. `git push origin main` pushes to
-GitHub, and issues live there too, so code and tracker are no longer split
-across hosts.
-
-The detailed platform findings are archived in `docs/forge/platform-notes.md`.
-Two leftovers are inert but still in the tree:
-
-- `.claude/hooks/smolforge-transcript.py` — published session transcripts to
-  Forge commits. Off by default, not wired into `.claude/settings.json`, and
-  non-functional without a Forge token.
-- `scripts/forge_issue.py` and `scripts/forge_check_updates.py` — kept so the
-  un-migrated Forge backlog can still be exported. See Task Tracking above.
 
 ## Harness Engineering
 
@@ -203,13 +161,18 @@ GitHub issues at https://github.com/JoshuaOliphant/brooklet/issues, via the
 ### Triage labels
 
 The five canonical roles, unrenamed: `needs-triage`, `needs-info`,
-`ready-for-agent`, `ready-for-human`, `wontfix`. None exist on the GitHub repo
-yet — create them on first use. See `docs/agents/triage-labels.md`.
+`ready-for-agent`, `ready-for-human`, `wontfix`. Only `wontfix` exists on the
+GitHub repo — create the others on first use. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
 Single-context. Decision records live in `docs/decisions/` as `DEC-NNN`, not in a
 `docs/adr/`. See `docs/agents/domain.md`.
+
+### Docs
+
+The code is the source of truth. A new fact goes in a name, type, test or comment
+first, then a core doc, never a new markdown file. See `docs/agents/docs.md`.
 
 ## Session Completion
 
