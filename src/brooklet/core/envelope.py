@@ -11,7 +11,7 @@ from brooklet.core.types import Event
 logger = logging.getLogger("brooklet")
 
 
-def _valid_persisted_seq(value: object) -> bool:
+def is_valid_seq(value: object) -> bool:
     """Return True if a payload's _seq is a usable topic-monotonic int.
 
     The EnvelopeMeta contract is `_seq: int`. A persisted _seq is only trusted
@@ -63,7 +63,7 @@ def wrap(line: str, seq: int, source: str | None = None) -> Event | None:
     # `_seq: int` contract and is replaced by the supplied fallback. Falling back
     # also covers lines that carry no _seq at all (legacy/external sources), so a
     # gapless resume reports the true topic position rather than a per-run count.
-    if not _valid_persisted_seq(event.get("_seq")):
+    if not is_valid_seq(event.get("_seq")):
         event["_seq"] = seq
 
     # _src: set from parameter if missing, preserve if present

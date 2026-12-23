@@ -12,6 +12,7 @@ from brooklet.core.envelope import SeqTracker, serialize
 from brooklet.core.types import Event, Mode
 from brooklet.storage import segments
 from brooklet.storage.locking import topic_lock
+from brooklet.storage.names import validate_safe_name
 from brooklet.storage.registry import Registry
 from brooklet.storage.sidecar import derive_next_seq, read_next_seq, write_next_seq
 
@@ -36,8 +37,6 @@ class Stream:
         self._offsets_dir.mkdir(exist_ok=True)
 
         self._registry = Registry(self._brooklet_dir)
-        # In-memory segment cache per topic: {topic: (active_path, cached_size, segment_number)}
-        self._segment_cache: dict[str, tuple[Path, int, int]] = {}
 
     def register(self, name: str, path: str, mode: Mode) -> None:
         """Register an external JSONL path as a named topic.
@@ -49,40 +48,32 @@ class Stream:
         """
         self._registry.register(name, path, mode)
 
-    def _discover_or_migrate_segments(self, topic: str, topic_dir: Path) -> None:
-        """Populate the segment cache for a topic, handling legacy migration if needed.
+    def _writable_segments(self, topic_dir: Path, max_segment_bytes: int) -> list[Path]:
+        """Return a topic's segments, oldest first; the last one takes the next event.
 
-        If only a bare data.jsonl exists (no segment files), it is renamed to
-        data-0000.jsonl to migrate it into the segment numbering scheme.
-        Sets self._segment_cache[topic] = (active_path, cached_size, seg_num).
+        Starts the next segment if the newest is full.
+
+        Reads the directory on every call because another Stream may have
+        appended or rotated. The caller must hold the topic lock.
+
+        A legacy bare data.jsonl is archived as data-0000.jsonl, and writing
+        starts in data-0001.jsonl.
         """
-        existing = sorted(glob_module.glob(segments.glob_pattern(topic_dir)))
-        bare = topic_dir / "data.jsonl"
-
-        if not existing and bare.exists():
-            # Legacy migration: rename data.jsonl → data-0000.jsonl.
-            # New writes start in data-0001.jsonl so 0000 is the historical archive.
-            bare.rename(topic_dir / segments.filename(0))
-            # Don't add to existing — fall through to brand-new topic logic at 0001
-            seg_num = 1
-            active = topic_dir / segments.filename(seg_num)
-            active.touch()
-            self._segment_cache[topic] = (active, 0, seg_num)
-            return
-
+        existing = segments.list_segments(topic_dir)
         if existing:
-            # Parse segment number from the last (active) segment
-            seg_num = segments.parse_number(existing[-1]) or 0
-            active = Path(existing[-1])
-            size = active.stat().st_size
+            newest = existing[-1]
+            if newest.stat().st_size < max_segment_bytes:
+                return existing
+            number = segments.parse_number(newest.name) + 1
         else:
-            # Brand new topic: start at segment 0001
-            seg_num = 1
-            active = topic_dir / segments.filename(seg_num)
-            active.touch()
-            size = 0
+            bare = topic_dir / "data.jsonl"
+            if bare.exists():
+                existing = [bare.rename(topic_dir / segments.filename(0))]
+            number = 1
 
-        self._segment_cache[topic] = (active, size, seg_num)
+        active = topic_dir / segments.filename(number)
+        active.touch()
+        return [*existing, active]
 
     def produce(
         self,
@@ -106,8 +97,8 @@ class Stream:
 
         Raises:
             TypeError: If event is not a dict.
-            ValueError: If topic name contains path traversal or collides with
-                an external registered source.
+            ValueError: If topic name is absolute, contains path traversal or
+                unsafe characters, or collides with an external registered source.
             BrookletWriteLockError: If another process holds the write lock.
         """
         with otel.tracer.start_as_current_span("produce") as span:
@@ -117,10 +108,7 @@ class Stream:
                 msg = f"event must be a dict, got {type(event).__name__}"
                 raise TypeError(msg)
 
-            # Reject path traversal
-            if ".." in Path(topic).parts:
-                msg = f"topic name must not contain path traversal (got {topic!r})"
-                raise ValueError(msg)
+            validate_safe_name(topic, "topic name")
 
             # Check namespace collision with external sources
             if self._registry.is_external(topic):
@@ -132,40 +120,20 @@ class Stream:
 
             # Acquire exclusive write lock for this topic
             with topic_lock(self._brooklet_dir, topic):
-                # Populate segment cache if not already present
-                if topic not in self._segment_cache:
-                    self._discover_or_migrate_segments(topic, topic_dir)
+                topic_segments = self._writable_segments(topic_dir, max_segment_bytes)
 
-                active_path, cached_size, seg_num = self._segment_cache[topic]
-
-                # Rotate to next segment if the active one exceeds the size threshold
-                if cached_size >= max_segment_bytes:
-                    seg_num += 1
-                    active_path = topic_dir / segments.filename(seg_num)
-                    active_path.touch()
-                    cached_size = 0
-
-                # Get next_seq from sidecar, re-derive if missing or stale
-                next_seq = read_next_seq(self._brooklet_dir, topic)
-                if next_seq is None:
-                    next_seq = derive_next_seq(active_path)
-                else:
-                    # Verify sidecar against active segment; re-derive if stale
-                    derived = derive_next_seq(active_path)
-                    if derived > next_seq:
-                        next_seq = derived
+                cached_seq = read_next_seq(self._brooklet_dir, topic) or 1
+                next_seq = max(cached_seq, derive_next_seq(topic_segments))
 
                 # Serialize with envelope and append to the active segment
                 line = serialize(dict(event), seq=next_seq, source=source)
-                with open(active_path, "a") as f:
+                with open(topic_segments[-1], "a") as f:
+                    if not segments.ends_cleanly(topic_segments[-1]):
+                        f.write("\n")
                     f.write(line)
 
                 # Update sidecar cache
                 write_next_seq(self._brooklet_dir, topic, next_seq + 1)
-
-                # Update in-memory segment cache
-                cached_size += len(line.encode())
-                self._segment_cache[topic] = (active_path, cached_size, seg_num)
 
             # Auto-register with glob pattern in the unified namespace
             self._registry.register_local(topic, segments.glob_pattern(topic_dir), mode="glob")
