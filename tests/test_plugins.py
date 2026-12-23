@@ -1,10 +1,15 @@
 # ABOUTME: Tests for brooklet plugin system — hookspec and plugin discovery
 # ABOUTME: Verifies built-in and third-party plugins register commands correctly
 
+import os
+import subprocess
+import sys
+
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from brooklet.cli.app import _load_plugins
 from brooklet.cli.plugins import (  # noqa: F401
     BrookletSpec,
     get_plugin_manager,
@@ -22,10 +27,78 @@ def _clean_plugin_manager():
     reset_plugin_manager()
 
 
+@pytest.fixture
+def plugin_site(tmp_path):
+    """An import directory holding one working and two broken entry-point plugins."""
+    site = tmp_path / "site"
+    dist_info = site / "sample_plugins-1.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: sample-plugins\nVersion: 1.0\n"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        "[brooklet]\n"
+        "broken-import = sample_broken_import\n"
+        "class-target = sample_plugin:SamplePlugin\n"
+        "working = sample_plugin:plugin\n"
+    )
+    (site / "sample_broken_import.py").write_text('raise RuntimeError("cannot start")\n')
+    (site / "sample_plugin.py").write_text(
+        "from brooklet.cli.plugins import hookimpl\n"
+        "\n"
+        "class SamplePlugin:\n"
+        "    @hookimpl\n"
+        "    def brooklet_commands(self, cli):\n"
+        "        cli.command(name='sample-cmd')(lambda: print('sample output'))\n"
+        "\n"
+        "plugin = SamplePlugin()\n"
+    )
+    return site
+
+
+def test_broken_plugins_do_not_stop_the_others(plugin_site, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(plugin_site)
+    reset_plugin_manager()
+    cli = typer.Typer()
+
+    _load_plugins(cli)
+
+    warnings = capsys.readouterr().err
+    assert "Warning: failed to load plugin 'broken-import': RuntimeError: cannot start" in warnings
+    assert "Warning: failed to load plugin 'class-target': TypeError: " in warnings
+    assert "'working'" not in warnings
+    assert "sample output" in runner.invoke(cli, ["sample-cmd"]).output
+    assert {group.name for group in cli.registered_groups} == {"scout", "pytest", "otel"}
+
+
+def test_core_command_works_with_broken_plugins(plugin_site, tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from brooklet.cli.app import main; main()",
+            "topics",
+            "--json",
+            "--stream-dir",
+            str(tmp_path / "streams"),
+        ],
+        env={**os.environ, "PYTHONPATH": str(plugin_site)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "[]\n"
+    assert "failed to load plugin 'broken-import'" in result.stderr
+    assert "failed to load plugin 'class-target'" in result.stderr
+
+
 def test_get_plugin_manager_returns_manager():
     pm = get_plugin_manager()
     assert pm is not None
     assert pm.get_plugins()
+    assert get_plugin_manager() is pm
 
 
 def test_builtin_plugins_registered():

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 import brooklet
@@ -558,17 +559,14 @@ class TestCliGaps:
         assert "cannot read" in result.output
 
     def test_load_plugins_warns_on_failure(self, capsys, monkeypatch):
-        """If plugin loading raises ImportError, a warning is emitted on stderr."""
+        """If a built-in plugin cannot be imported, a warning is emitted on stderr."""
         import brooklet.cli.app as cli_mod
 
-        class BoomPM:
-            class hook:  # noqa: N801 — pluggy uses lowercase 'hook' attribute
-                @staticmethod
-                def brooklet_commands(cli):
-                    raise ImportError("simulated plugin import failure")
+        def boom_get_plugin_manager():
+            raise ImportError("simulated plugin import failure")
 
-        monkeypatch.setattr(cli_mod, "get_plugin_manager", lambda: BoomPM())
-        cli_mod._load_plugins()
+        monkeypatch.setattr(cli_mod, "get_plugin_manager", boom_get_plugin_manager)
+        cli_mod._load_plugins(typer.Typer())
         captured = capsys.readouterr()
         assert "failed to load plugins" in captured.err
 
