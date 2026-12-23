@@ -289,23 +289,18 @@ def _follow_current(session_dir: Path, window_minutes: int) -> Iterator[SessionS
             time.sleep(2)
 
 
-def _scan_current(
-    session_dir: Path, follow: bool, window_minutes: int
-) -> Iterator[SessionStats]:
+def _scan_current(session_dir: Path, follow: bool, window_minutes: int) -> Iterator[SessionStats]:
     """Scan only the currently-active session files (--current mode)."""
-    active_files = _resolve_active_files(session_dir, window_minutes)
-    if not active_files:
-        print("No active session found", file=sys.stderr)
-        return
-
     if follow:
         yield from _follow_current(session_dir, window_minutes)
-    else:
+    elif active_files := _resolve_active_files(session_dir, window_minutes):
         for target in active_files:
             session_id = _session_id_from_path(str(target))
             events = _parse_file_events(str(target))
             if events:
                 yield aggregate_session(session_id, events)
+    else:
+        print("No active session found", file=sys.stderr)
 
 
 def scan_sessions(
