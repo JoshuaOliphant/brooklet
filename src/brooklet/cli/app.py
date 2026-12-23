@@ -14,7 +14,7 @@ import typer
 
 import brooklet
 from brooklet.cli.plugins import get_plugin_manager, warn_plugin_failed
-from brooklet.cli.watch_format import format_event
+from brooklet.cli.watch_format import format_event, scrub
 from brooklet.contrib import otel
 from brooklet.core.types import Event, Mode
 
@@ -162,7 +162,7 @@ def _watch_impl(events: Iterable[Event], out: TextIO) -> None:
         try:
             line = format_event(event)
         except Exception as exc:
-            msg = str(exc)
+            msg = scrub(str(exc))
             if len(msg) > 80:
                 msg = msg[:80]
             line = f"#? ??:??:?? <format error: {type(exc).__name__}: {msg}>"

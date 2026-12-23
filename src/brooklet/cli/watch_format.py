@@ -12,9 +12,19 @@ _ENVELOPE_FIELDS = frozenset({"_ts", "_seq", "_src"})
 _TIME_FALLBACK = "??:??:??"
 
 
-def _scrub(text: str) -> str:
-    """Replace control characters that would break the one-line contract."""
-    return text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+_CONTROL_CHARS = {
+    **{code: f"\\x{code:02x}" for code in (*range(0x20), *range(0x7F, 0xA0))},
+    0x2028: "\\u2028",
+    0x2029: "\\u2029",
+    ord("\n"): " ",
+    ord("\r"): " ",
+    ord("\t"): " ",
+}
+
+
+def scrub(text: str) -> str:
+    """Escape control characters, which could split the line or drive the terminal."""
+    return text.translate(_CONTROL_CHARS)
 
 
 def _render_scalar(value: Any) -> str:
@@ -24,8 +34,8 @@ def _render_scalar(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, str):
-        return _scrub(value)
-    return _scrub(repr(value))
+        return scrub(value)
+    return scrub(repr(value))
 
 
 def _render_dict_compact(d: dict[str, Any]) -> str:
@@ -34,12 +44,13 @@ def _render_dict_compact(d: dict[str, Any]) -> str:
     for k, v in d.items():
         if v is None:
             continue
+        key = scrub(k)
         if isinstance(v, dict):
-            parts.append(f"{k}:{{...}}")
+            parts.append(f"{key}:{{...}}")
         elif isinstance(v, list):
-            parts.append(f"{k}:[...]")
+            parts.append(f"{key}:[...]")
         else:
-            parts.append(f"{k}:{_render_scalar(v)}")
+            parts.append(f"{key}:{_render_scalar(v)}")
     return "{" + ",".join(parts) + "}"
 
 
@@ -88,8 +99,9 @@ def format_event(event: Event, max_len: int = 200) -> str:
       three dots are printed verbatim and ``N`` is ``len(value)`` — e.g. a
       three-element list becomes ``items=[...3 items]``.
     - Newlines (``\\n``), carriage returns (``\\r``), and tabs (``\\t``) in
-      string values are replaced with spaces — a stray newline would otherwise
-      split one event into two Monitor notifications.
+      keys and values are replaced with spaces — a stray newline would otherwise
+      split one event into two Monitor notifications. Every other control
+      character is shown as an escape such as ``\\x1b``.
     - The final line is truncated to ``max_len`` characters with ``…`` suffix.
     """
     seq = _extract_seq(event)
@@ -102,7 +114,7 @@ def format_event(event: Event, max_len: int = 200) -> str:
         rendered = _render_value(value)
         if rendered is None:
             continue
-        body_parts.append(f"{key}={rendered}")
+        body_parts.append(f"{scrub(key)}={rendered}")
 
     prefix = f"#{seq} {time_str}"
     line = f"{prefix} {' '.join(body_parts)}" if body_parts else prefix

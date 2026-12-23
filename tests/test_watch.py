@@ -108,6 +108,17 @@ def test_watch_impl_isolates_per_event_format_errors(capsys):
     assert "format error" in err or "AttributeError" in err or "RuntimeError" in err
 
 
+def test_watch_impl_escapes_control_chars_in_format_errors():
+    class BoomRepr:
+        def __repr__(self) -> str:
+            raise RuntimeError("first\nsecond\x1b[31m")
+
+    buf = io.StringIO()
+    _watch_impl(iter([{"_seq": 1, "payload": BoomRepr()}]), buf)
+
+    assert buf.getvalue() == ("#? ??:??:?? <format error: RuntimeError: first second\\x1b[31m>\n")
+
+
 # ---------------------------------------------------------------------------
 # CliRunner tests
 # ---------------------------------------------------------------------------
