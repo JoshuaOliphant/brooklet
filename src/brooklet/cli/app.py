@@ -212,7 +212,7 @@ def watch(
     def _sigterm_to_interrupt(signum: int, frame: object) -> None:
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
+    previous_handler = signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
 
     try:
         # Monitor captures stdout via a pipe; Python defaults to block
@@ -233,6 +233,8 @@ def watch(
         # SIGTERM/Ctrl-C during setup or runtime — the `with` block above
         # (if entered) already ran Consumer.__exit__ and saved offsets.
         pass
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 @app.command(rich_help_panel="Core Commands")

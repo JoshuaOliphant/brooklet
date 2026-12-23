@@ -641,7 +641,7 @@ class TestCliGaps:
 
         def fake_signal(signum, handler):
             if signum == signal_mod.SIGTERM:
-                captured["handler"] = handler
+                captured.setdefault("handler", handler)
             return original_signal(signum, handler)
 
         monkeypatch.setattr(signal_mod, "signal", fake_signal)

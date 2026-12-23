@@ -1,14 +1,17 @@
 # ABOUTME: Tests for the `brooklet watch` CLI command — compact tailing for Monitor
 # ABOUTME: Covers _watch_impl unit tests plus a subprocess smoke test for real buffering
 
+import contextlib
 import io
 import json
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
@@ -131,6 +134,33 @@ def test_watch_missing_topic_exits_nonzero(tmp_path):
     )
     assert result.exit_code != 0
     assert "nonexistent" in result.output
+
+
+@pytest.mark.parametrize(
+    ("consume_outcome", "exit_code"),
+    [
+        ([contextlib.nullcontext([])], 0),
+        (KeyboardInterrupt, 0),
+        (KeyError, 1),
+        (OSError, 1),
+    ],
+    ids=["finished", "interrupted", "missing-topic", "unexpected-error"],
+)
+def test_watch_restores_previous_sigterm_handler(tmp_path, monkeypatch, consume_outcome, exit_code):
+    monkeypatch.setattr("brooklet.core.stream.Stream.consume", Mock(side_effect=consume_outcome))
+
+    def previous_handler(signum, frame):
+        """Stand in for a handler installed by the calling process."""
+
+    original_handler = signal.signal(signal.SIGTERM, previous_handler)
+    try:
+        result = runner.invoke(app, ["watch", "topic", "--stream-dir", str(tmp_path)])
+        restored_handler = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, original_handler)
+
+    assert result.exit_code == exit_code
+    assert restored_handler is previous_handler
 
 
 # ---------------------------------------------------------------------------
