@@ -27,6 +27,12 @@ def parse_number(filepath: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def list_segments(topic_dir: Path) -> list[Path]:
+    """Return the numbered segment files under a topic dir, oldest first."""
+    numbered = [p for p in topic_dir.glob(GLOB) if parse_number(p.name) is not None]
+    return sorted(numbered, key=lambda p: parse_number(p.name))
+
+
 def glob_pattern(topic_dir: Path) -> str:
     """Return the glob pattern matching every segment file under a topic dir."""
     return str(topic_dir / GLOB)

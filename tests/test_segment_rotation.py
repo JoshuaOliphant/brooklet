@@ -87,6 +87,34 @@ class TestSegmentRotation:
             assert num >= 1
 
 
+class TestMultipleStreams:
+    """Tests for several Stream instances producing to one topic in turn."""
+
+    def test_produce_follows_rotation_by_another_stream(self, tmp_path):
+        """A caught-up group receives an event produced after another Stream rotated."""
+        a = brooklet.open(tmp_path)
+        b = brooklet.open(tmp_path)
+        a.produce("shared", {"n": 1})
+        b.produce("shared", {"n": 2}, max_segment_bytes=1)
+        assert [e["n"] for e in b.consume("shared", group="reader")] == [1, 2]
+
+        a.produce("shared", {"n": 3})
+
+        assert [e["n"] for e in b.consume("shared", group="reader")] == [3]
+
+    def test_produce_counts_bytes_appended_by_another_stream(self, tmp_path):
+        """Rotation goes by the segment's real size, not by what this Stream wrote."""
+        a = brooklet.open(tmp_path)
+        b = brooklet.open(tmp_path)
+        a.produce("shared", {"n": 1})
+        b.produce("shared", {"pad": "x" * 500})
+
+        a.produce("shared", {"n": 3}, max_segment_bytes=400)
+
+        second = tmp_path / "shared" / "data-0002.jsonl"
+        assert json.loads(second.read_text())["n"] == 3
+
+
 class TestSidecar:
     """Tests for sidecar cache interaction."""
 

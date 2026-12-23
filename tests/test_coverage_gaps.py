@@ -126,7 +126,6 @@ class TestStreamGaps:
         s1.produce("topic", {"x": 1})
         s1.produce("topic", {"x": 2})
 
-        # New Stream instance — segment cache is empty, must discover existing segments.
         s2 = brooklet.open(tmp_path)
         s2.produce("topic", {"x": 3})
 
@@ -137,15 +136,17 @@ class TestStreamGaps:
         assert [e["_seq"] for e in events] == [1, 2, 3]
 
     def test_reopen_with_unparseable_segment_filename(self, tmp_path):
-        """If the active segment doesn't match the regex, seg_num falls back to 0."""
+        """A data-*.jsonl file without a segment number is never the active segment."""
         topic_dir = tmp_path / "topic"
         topic_dir.mkdir()
         # Create a file that matches the data-*.jsonl glob but not the regex
         (topic_dir / "data-abc.jsonl").write_text("")
 
         s = brooklet.open(tmp_path)
-        # Should not crash; should treat as fresh
         s.produce("topic", {"x": 1})
+
+        assert (topic_dir / "data-abc.jsonl").read_text() == ""
+        assert (topic_dir / "data-0001.jsonl").exists()
 
     def test_stale_sidecar_is_corrected(self, tmp_path):
         """If sidecar's next_seq is lower than what the active segment shows, re-derive."""
@@ -157,8 +158,6 @@ class TestStreamGaps:
         sidecar = tmp_path / ".brooklet" / "seq" / "topic.json"
         sidecar.write_text(json.dumps({"next_seq": 1}))
 
-        # Drop in-memory segment cache so produce() reads sidecar afresh.
-        s._segment_cache.pop("topic", None)
         s.produce("topic", {"x": 3})
 
         with s.consume("topic", group="reader") as c:
