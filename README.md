@@ -15,7 +15,7 @@ uv tool install brooklet    # as a global CLI tool
 pip install brooklet        # or with pip
 ```
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or newer on macOS or Linux, with stream directories on a local filesystem.
 
 ## Quickstart
 

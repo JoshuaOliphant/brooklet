@@ -39,7 +39,11 @@ Source layout uses three subpackages so directory names communicate intent (the 
 - `contrib/topic_tee.py` — `tee_to_topic()`: shared passthrough sink for scan commands' `--output` mode (produce each stat to a topic, warn-not-raise on failure)
 - `contrib/cli_options.py` — Shared `--stream-dir` Typer option definitions: `StreamDirOption` for adapters with an `--output` flag (scout, pytest) and `StreamDirOptionFollowOnly` for adapters without one (otel), so adapters reference one of two definitions instead of each retyping the `Annotated[Path | None, ...]` shape
 
+Adapters share plumbing, not scan or aggregation logic: sessions, test runs and
+OTLP signals differ too much for one abstraction to fit.
+
 ### Key Decisions
+- Library first: the CLI is a thin wrapper, so anything it can do is available from Python
 - `produce()` is in core — consumers that transform and re-emit need a clean write path (DEC-011)
 - Unified topic namespace with auto-registration — `produce()` auto-registers local topics (DEC-012)
 - Source registration maps arbitrary external JSONL paths to topic names (DEC-007)
