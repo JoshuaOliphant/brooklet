@@ -169,6 +169,11 @@ GitHub repo — create the others on first use. See `docs/agents/triage-labels.m
 Single-context. Decision records live in `docs/decisions/` as `DEC-NNN`, not in a
 `docs/adr/`. See `docs/agents/domain.md`.
 
+### Docs
+
+The code is the source of truth. A new fact goes in a name, type, test or comment
+first, then a core doc, never a new markdown file. See `docs/agents/docs.md`.
+
 ## Session Completion
 
 When ending a work session, complete ALL steps:
