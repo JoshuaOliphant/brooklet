@@ -117,6 +117,28 @@ def test_produce_skips_invalid_json(tmp_path):
     assert len(all_lines) == 2
 
 
+def test_produce_exits_nonzero_when_nothing_was_written(tmp_path):
+    pretty_printed = json.dumps({"type": "hello", "value": 1}, indent=2)
+
+    result = runner.invoke(
+        app, ["produce", "my-topic", "--stream-dir", str(tmp_path)], input=pretty_printed
+    )
+
+    assert result.exit_code == 1
+    assert "Error: no events written to 'my-topic'" in result.output
+    assert brooklet.open(tmp_path).topics() == []
+
+
+@pytest.mark.parametrize("blank_input", ["", "\n  \n\n"])
+def test_produce_exits_zero_on_blank_input(tmp_path, blank_input):
+    result = runner.invoke(
+        app, ["produce", "my-topic", "--stream-dir", str(tmp_path)], input=blank_input
+    )
+
+    assert result.exit_code == 0
+    assert result.output == ""
+
+
 def test_produce_with_source(tmp_path):
     input_text = json.dumps({"type": "test"}) + "\n"
 

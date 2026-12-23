@@ -10,12 +10,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, TextIO
 
-import pluggy
 import typer
 
 import brooklet
-from brooklet.cli.plugins import get_plugin_manager
-from brooklet.cli.watch_format import format_event
+from brooklet.cli.plugins import get_plugin_manager, warn_plugin_failed
+from brooklet.cli.watch_format import format_event, scrub
 from brooklet.contrib import otel
 from brooklet.core.types import Event, Mode
 
@@ -86,9 +85,15 @@ def produce(
     stream_dir: STREAM_DIR_OPTION = Path("."),
     source: Annotated[str | None, typer.Option(help="Producer identifier for _src field.")] = None,
 ) -> None:
-    """Produce events to a topic from stdin (one JSON object per line)."""
+    """Produce events to a topic from stdin (one JSON object per line).
+
+    Lines that are not JSON objects are skipped with a warning. Exits 1 if
+    input was given but no event was written.
+    """
     stream = brooklet.open(stream_dir)
     line_num = 0
+    skipped = 0
+    written = 0
     for line in sys.stdin:
         line_num += 1
         line = line.strip()
@@ -98,6 +103,7 @@ def produce(
             event = json.loads(line)
         except json.JSONDecodeError as e:
             typer.echo(f"Warning: skipping line {line_num}: {e}", err=True)
+            skipped += 1
             continue
         if not isinstance(event, dict):
             typer.echo(
@@ -105,12 +111,18 @@ def produce(
                 f"expected JSON object, got {type(event).__name__}",
                 err=True,
             )
+            skipped += 1
             continue
         try:
             stream.produce(topic, event, source=source)
         except (OSError, ValueError, TypeError) as e:
             typer.echo(f"Error: failed to produce to {topic!r}: {e}", err=True)
             raise typer.Exit(code=1) from None
+        written += 1
+
+    if skipped and not written:
+        typer.echo(f"Error: no events written to {topic!r}", err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command(rich_help_panel="Core Commands")
@@ -150,7 +162,7 @@ def _watch_impl(events: Iterable[Event], out: TextIO) -> None:
         try:
             line = format_event(event)
         except Exception as exc:
-            msg = str(exc)
+            msg = scrub(str(exc))
             if len(msg) > 80:
                 msg = msg[:80]
             line = f"#? ??:??:?? <format error: {type(exc).__name__}: {msg}>"
@@ -200,7 +212,7 @@ def watch(
     def _sigterm_to_interrupt(signum: int, frame: object) -> None:
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
+    previous_handler = signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
 
     try:
         # Monitor captures stdout via a pipe; Python defaults to block
@@ -221,6 +233,8 @@ def watch(
         # SIGTERM/Ctrl-C during setup or runtime — the `with` block above
         # (if entered) already ran Consumer.__exit__ and saved offsets.
         pass
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 @app.command(rich_help_panel="Core Commands")
@@ -242,19 +256,28 @@ def cat(
         raise typer.Exit(code=1) from None
 
 
-def _load_plugins() -> None:
+def _load_plugins(cli: typer.Typer) -> None:
     """Load built-in and third-party plugins onto the app.
 
     Called at module level so the app always has plugin commands registered.
+    Each plugin's hook is called separately because pluggy abandons the
+    remaining implementations as soon as one raises.
     """
     try:
         pm = get_plugin_manager()
-        pm.hook.brooklet_commands(cli=app)
-    except (ImportError, pluggy.PluginValidationError) as e:
+    except ImportError as e:
         print(f"Warning: failed to load plugins: {e}", file=sys.stderr)
+        return
+
+    for impl in reversed(pm.hook.brooklet_commands.get_hookimpls()):
+        other_plugins = pm.get_plugins() - {impl.plugin}
+        try:
+            pm.subset_hook_caller("brooklet_commands", other_plugins)(cli=cli)
+        except Exception as e:
+            warn_plugin_failed(impl.plugin_name, e)
 
 
-_load_plugins()
+_load_plugins(app)
 
 
 def main() -> None:

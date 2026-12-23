@@ -144,11 +144,19 @@ def _iter_jsonl(filepath: str) -> Iterator[dict]:
                 if not line:
                     continue
                 try:
-                    yield json.loads(line)
+                    event = json.loads(line)
                 except json.JSONDecodeError as exc:
                     _logger.warning(
                         "otel_consumer: malformed JSONL line skipped",
                         extra={"path": filepath, "line": line_num, "error": str(exc)},
+                    )
+                    continue
+                if isinstance(event, dict):
+                    yield event
+                else:
+                    _logger.warning(
+                        "otel_consumer: malformed JSONL line skipped",
+                        extra={"path": filepath, "line": line_num, "error": "not an object"},
                     )
     except OSError as exc:
         _logger.warning(

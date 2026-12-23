@@ -1,6 +1,8 @@
 # ABOUTME: Unit tests for the pure compact-line formatter used by `brooklet watch`
 # ABOUTME: Validates Monitor-compatible one-line-per-event output shape
 
+import pytest
+
 from brooklet.cli.watch_format import format_event
 
 
@@ -81,6 +83,45 @@ def test_format_strips_control_chars_in_values():
     assert "\t" not in result
     assert "\r" not in result
     assert "msg=a b c d" in result
+
+
+@pytest.mark.parametrize(
+    ("char", "rendered"),
+    [
+        ("\n", " "),
+        ("\r", " "),
+        ("\t", " "),
+        ("\x00", r"\x00"),
+        ("\x1b", r"\x1b"),
+        ("\x7f", r"\x7f"),
+        ("\x85", r"\x85"),
+        ("\x9b", r"\x9b"),
+        ("\u2028", r"\u2028"),
+        ("\u2029", r"\u2029"),
+    ],
+)
+def test_format_escapes_control_chars_in_keys_and_values(char, rendered):
+    event = {
+        "_seq": 1,
+        "_ts": f"2026-04-10{char}14:03:22Z",
+        f"k{char}1": f"v{char}1",
+        "meta": {
+            f"k{char}2": f"v{char}2",
+            f"k{char}3": {},
+            f"k{char}4": [],
+        },
+    }
+    k = f"k{rendered}"
+    v = f"v{rendered}"
+    assert format_event(event) == (
+        f"#1 14:03:22 {k}1={v}1 meta={{{k}2:{v}2,{k}3:{{...}},{k}4:[...]}}"
+    )
+
+
+def test_format_escapes_every_control_char():
+    controls = [chr(code) for code in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)]
+    result = format_event({"_seq": 1, "msg": "".join(controls)}, max_len=1000)
+    assert not set(controls) & set(result)
 
 
 def test_format_handles_bool_int_float_str():
