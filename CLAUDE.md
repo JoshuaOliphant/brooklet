@@ -123,7 +123,7 @@ This project tracks work as **GitHub issues** on
 https://github.com/JoshuaOliphant/brooklet/issues, using the `gh` CLI or the
 GitHub MCP tools.
 
-Beads and Forge are both retired here. Ignore any session guidance that says to
+Beads is retired here. Ignore any session guidance that says to
 track work with beads, `bd`, TodoWrite, or markdown checklists — for this project
 that guidance is superseded. `.beads/` is a read-only archive of historical
 issues; do not create or update issues in it.
@@ -137,52 +137,6 @@ issues; do not create or update issues in it.
   reader with no session history can act on one.
 - Use GitHub's own linking for ordering and structure — `Blocked by #7` in the
   body, task lists, and sub-issues where they help.
-
-### Tracker history
-
-Work moved beads → Forge → GitHub. Two archived documents explain the trail:
-
-- `docs/forge/beads-migration.md` — the 43 beads issues triaged before the Forge
-  move (14 carried forward, 3 already done, 25 discarded), with the reasoning for
-  each discard. Read it before wondering where an old `brooklet-xxx` id went.
-- `docs/forge/platform-notes.md` — what was learned about the Forge platform.
-  Archived; it does not describe current practice.
-
-**Issues opened on Forge have not been migrated to GitHub.** Roughly 21 (#1–#21
-in Forge's numbering) were open at the time of the move and are not represented
-on GitHub; GitHub's own numbering starts fresh and already reuses those numbers
-for unrelated PRs and issues. Never read a Forge issue number as a GitHub one.
-`scripts/forge_issue.py` is retained solely to export that backlog, and needs a
-Forge token (`sf auth git-credential joshua-oliphant/brooklet` plus `git config
-forge.repo joshua-oliphant/brooklet`) to run.
-
-## Forge (retired)
-
-This project trialled Forge (smol.ai) as its issue tracker. It has been retired:
-Forge is alpha, and the gaps that mattered — a CI runner that simulates steps
-rather than executing them, a container runner with no Python, an allowlisted
-wiki, silently dropped workflow keys — did not close.
-
-The one remote is GitHub, and it always was:
-
-```
-$ git remote -v
-origin  https://github.com/JoshuaOliphant/brooklet.git (fetch)
-origin  https://github.com/JoshuaOliphant/brooklet.git (push)
-```
-
-There is no `forge` remote and no mirroring. `git push origin main` pushes to
-GitHub, and issues live there too, so code and tracker are no longer split
-across hosts.
-
-The detailed platform findings are archived in `docs/forge/platform-notes.md`.
-Two leftovers are inert but still in the tree:
-
-- `.claude/hooks/smolforge-transcript.py` — published session transcripts to
-  Forge commits. Off by default, not wired into `.claude/settings.json`, and
-  non-functional without a Forge token.
-- `scripts/forge_issue.py` and `scripts/forge_check_updates.py` — kept so the
-  un-migrated Forge backlog can still be exported. See Task Tracking above.
 
 ## Harness Engineering
 
