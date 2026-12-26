@@ -1,6 +1,7 @@
 # ABOUTME: Owns the data-NNNN.jsonl segment-file naming convention for local topics
 # ABOUTME: Single source of truth shared by the producer (stream) and consumer
 
+import os
 import re
 from pathlib import Path
 
@@ -25,6 +26,21 @@ def parse_number(filepath: str) -> int | None:
     """
     m = _SEGMENT_RE.search(filepath)
     return int(m.group(1)) if m else None
+
+
+def list_segments(topic_dir: Path) -> list[Path]:
+    """Return the numbered segment files under a topic dir, oldest first."""
+    numbered = [p for p in topic_dir.glob(GLOB) if parse_number(p.name) is not None]
+    return sorted(numbered, key=lambda p: parse_number(p.name))
+
+
+def ends_cleanly(segment: Path) -> bool:
+    """Tell whether the next event can start right at the end of a segment."""
+    with open(segment, "rb") as f:
+        if f.seek(0, os.SEEK_END) == 0:
+            return True
+        f.seek(-1, os.SEEK_END)
+        return f.read(1) == b"\n"
 
 
 def glob_pattern(topic_dir: Path) -> str:

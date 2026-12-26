@@ -1,5 +1,5 @@
 # ABOUTME: Tests for the segment-file naming convention module
-# ABOUTME: Verifies filename formatting, number parsing, and glob pattern building
+# ABOUTME: Verifies filename formatting, number parsing, listing, and glob pattern building
 
 from pathlib import Path
 
@@ -28,6 +28,22 @@ class TestParseNumber:
 
     def test_roundtrips_with_filename(self):
         assert segments.parse_number(segments.filename(99)) == 99
+
+
+class TestListSegments:
+    def test_orders_by_segment_number(self, tmp_path):
+        for number in (10000, 9999, 2):
+            (tmp_path / segments.filename(number)).touch()
+        assert [p.name for p in segments.list_segments(tmp_path)] == [
+            "data-0002.jsonl",
+            "data-9999.jsonl",
+            "data-10000.jsonl",
+        ]
+
+    def test_ignores_files_without_a_segment_number(self, tmp_path):
+        for name in ("data-0001.jsonl", "data-abc.jsonl", "data.jsonl"):
+            (tmp_path / name).touch()
+        assert segments.list_segments(tmp_path) == [tmp_path / "data-0001.jsonl"]
 
 
 class TestGlobPattern:

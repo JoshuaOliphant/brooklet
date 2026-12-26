@@ -2,8 +2,12 @@
 # ABOUTME: Stores {"next_seq": N} in .brooklet/seq/<topic>.json with crash recovery
 
 import json
+import os
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from brooklet.core.envelope import is_valid_seq
+from brooklet.core.types import Event
 from brooklet.storage.atomic import atomic_write_text
 
 
@@ -21,7 +25,7 @@ def read_next_seq(brooklet_dir: Path, topic: str) -> int | None:
 
     Returns the cached next_seq value, or None if the sidecar is missing
     or corrupt. A None result means the caller must derive the value from
-    the data file using derive_next_seq().
+    the data files using derive_next_seq().
     """
     path = _sidecar_path(brooklet_dir, topic)
     if not path.exists():
@@ -43,33 +47,55 @@ def write_next_seq(brooklet_dir: Path, topic: str, next_seq: int) -> None:
     atomic_write_text(path, json.dumps({"next_seq": next_seq}))
 
 
-def derive_next_seq(data_path: Path) -> int:
-    """Derive next_seq by reading the last valid line of a JSONL data file.
+def read_lines_backward(path: Path, block_bytes: int = 65_536) -> Iterator[bytes]:
+    """Yield a file's lines from last to first, reading blocks from its end."""
+    with open(path, "rb") as f:
+        position = f.seek(0, os.SEEK_END)
+        if position == 0:
+            return
 
-    Reads the last line with a parseable _seq field and returns _seq + 1.
-    Scans backward if the final line is corrupt JSON.
+        f.seek(position - 1)
+        if f.read(1) == b"\n":
+            position -= 1
 
-    Returns 1 if the file is missing, empty, or has no lines with _seq.
+        partial_line = b""
+        while position > 0:
+            block_start = max(0, position - block_bytes)
+            f.seek(block_start)
+            block = f.read(position - block_start)
+            partial_line, *lines = (block + partial_line).split(b"\n")
+            yield from reversed(lines)
+            position = block_start
+
+        yield partial_line
+
+
+def _parse_event(line: bytes) -> Event | None:
+    """Parse one JSONL line, or return None if it is not a JSON object."""
+    try:
+        event = json.loads(line.decode(errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def derive_next_seq(data_paths: Sequence[Path]) -> int:
+    """Derive next_seq from a topic's JSONL files, given oldest first.
+
+    Scans backward to the newest event with a valid _seq. Events without one
+    count the way SeqTracker numbers them on read: every line up to the last
+    event takes a number, including blank and corrupt lines between events.
+    Corrupt or blank lines after the last event are ignored.
+
+    Returns 1 if there are no events.
     """
-    if not data_path.exists():
-        return 1
+    unnumbered = 0
+    for path in reversed(data_paths):
+        for line in read_lines_backward(path):
+            event = _parse_event(line)
+            if event is not None and is_valid_seq(event.get("_seq")):
+                return event["_seq"] + unnumbered + 1
+            if event is not None or unnumbered:
+                unnumbered += 1
 
-    content = data_path.read_bytes()
-    if not content.strip():
-        return 1
-
-    # Split into lines and scan backward for the last valid _seq
-    lines = content.decode(errors="replace").splitlines()
-    for line in reversed(lines):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-            seq = event.get("_seq")
-            if seq is not None:
-                return int(seq) + 1
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-
-    return 1
+    return unnumbered + 1

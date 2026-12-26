@@ -226,6 +226,21 @@ class TestProduce:
         with pytest.raises(ValueError, match="path traversal"):
             s.produce("../escape", {"type": "test"})
 
+    def test_produce_rejects_absolute_topic(self, tmp_path):
+        """An absolute topic name is rejected before any directory is created."""
+        s = brooklet.open(str(tmp_path / "streams"))
+        outside = tmp_path / "outside"
+        with pytest.raises(ValueError, match="absolute"):
+            s.produce(str(outside), {"type": "test"})
+        assert not outside.exists()
+
+    def test_produce_rejects_unsafe_characters(self, tmp_path):
+        """A topic name with unsafe characters is rejected before any directory is created."""
+        s = brooklet.open(str(tmp_path / "streams"))
+        with pytest.raises(ValueError, match="safe characters"):
+            s.produce("bad name!", {"type": "test"})
+        assert not (tmp_path / "streams" / "bad name!").exists()
+
     def test_produce_rejects_non_dict(self, tmp_path):
         """AC-12: producing non-dict raises TypeError."""
         s = brooklet.open(str(tmp_path / "streams"))
