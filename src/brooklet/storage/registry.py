@@ -2,6 +2,7 @@
 # ABOUTME: Persists registrations in .brooklet/sources.json for cross-session use
 
 import json
+import os
 from pathlib import Path
 from typing import get_args
 
@@ -45,7 +46,8 @@ class Registry:
 
         Args:
             name: Topic name for consumers to reference.
-            path: Filesystem path (absolute) or glob pattern.
+            path: Filesystem path or glob pattern. `~` and relative paths are
+                resolved now, so the topic reads the same from any directory.
             mode: Either "single-file" or "glob".
 
         Raises:
@@ -57,7 +59,8 @@ class Registry:
             msg = f"mode must be one of {VALID_MODES}, got {mode!r}"
             raise ValueError(msg)
 
-        self._sources[name] = SourceDef(path=path, mode=mode)
+        resolved = os.path.abspath(os.path.expanduser(path))
+        self._sources[name] = SourceDef(path=resolved, mode=mode)
         self._save()
 
     def register_local(self, name: str, path: str, mode: Mode = "single-file") -> None:
@@ -89,7 +92,9 @@ class Registry:
         Raises:
             KeyError: If the topic is not registered.
         """
-        return SourceDef(**self._sources[name])
+        source = SourceDef(**self._sources[name])
+        source["path"] = os.path.expanduser(source["path"])
+        return source
 
     def list_topics(self) -> list[str]:
         """Return names of all registered topics."""

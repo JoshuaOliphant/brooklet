@@ -44,8 +44,10 @@ def _legacy_offset_path(offsets_dir: Path, group: str, topic: str) -> Path:
     return offsets_dir / f"{group}-{safe_topic}.json"
 
 
-def load(offsets_dir: str | Path, group: str, topic: str) -> int:
-    """Load the saved byte offset for a consumer group on a topic.
+def load(offsets_dir: str | Path, group: str, topic: str) -> int | dict[str, int]:
+    """Load the saved offset for a consumer group on a topic.
+
+    An offset is an integer, or an object of byte positions keyed by file path.
 
     Returns 0 if no offset has been saved yet.
 
@@ -75,8 +77,8 @@ def load(offsets_dir: str | Path, group: str, topic: str) -> int:
         ) from e
 
 
-def save(offsets_dir: str | Path, group: str, topic: str, offset: int) -> None:
-    """Persist a byte offset for a consumer group on a topic.
+def save(offsets_dir: str | Path, group: str, topic: str, offset: int | dict[str, int]) -> None:
+    """Persist an offset for a consumer group on a topic.
 
     Uses atomic write (tmp file + os.replace) to prevent corruption.
     Creates parent directories if they don't exist.

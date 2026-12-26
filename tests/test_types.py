@@ -1,7 +1,7 @@
 # ABOUTME: Tests for shared type definitions
 # ABOUTME: Verifies offset encode/decode roundtrips and edge cases
 
-from brooklet.core.types import GlobOffset, SingleFileOffset
+from brooklet.core.types import GlobOffset, PathOffset, SingleFileOffset
 
 
 class TestSingleFileOffset:
@@ -62,3 +62,15 @@ class TestGlobOffset:
         b = GlobOffset(segment_number=0, byte_offset=10**18)
         assert a.encode() == b.encode()  # both encode to 10**18
         # But this is the known edge case — 10**18 byte files
+
+
+class TestPathOffset:
+    def test_encode_decode_roundtrip(self):
+        offset = PathOffset({"/logs/a.jsonl": 12})
+        assert PathOffset.decode(offset.encode()) == offset
+
+    def test_encode_returns_a_snapshot(self):
+        offset = PathOffset({"/logs/a.jsonl": 12})
+        saved = offset.encode()
+        offset.positions["/logs/a.jsonl"] = 99
+        assert saved == {"/logs/a.jsonl": 12}
