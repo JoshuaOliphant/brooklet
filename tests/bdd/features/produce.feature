@@ -1,5 +1,5 @@
 # ABOUTME: BDD feature file for stream.produce() — the brooklet write path
-# ABOUTME: Generated from acceptance criteria AC-1 through AC-12 in specs/produce-and-scout.md
+# ABOUTME: Covers acceptance criteria AC-1 through AC-12
 
 Feature: Stream produce
     Produce events to local topics with envelope auto-injection,

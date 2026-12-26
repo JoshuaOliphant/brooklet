@@ -8,8 +8,8 @@ paths:
 
 Brooklet ships with 100% line coverage. **Don't lower it.** Every PR that
 touches `src/brooklet/` must keep `uv run pytest --cov=src/brooklet` at 100%.
-The `concurrency = ["thread"]` setting in `pyproject.toml` is required for
-follow-mode code paths that run on background threads — don't remove it.
+Install the OTel SDK first with `uv sync --group otel`; without it
+`contrib/otel.py` stays below 100%.
 
 ### Workflow when adding code
 
@@ -22,8 +22,8 @@ follow-mode code paths that run on background threads — don't remove it.
 ### When `# pragma: no cover` is acceptable
 
 Only for code that is reachable in production but cannot be exercised in a
-test environment. Today the only one in the repo is the `ImportError`
-fallback in `contrib/otel.py`, which fires solely when the OTel SDK is
+test environment. Today `src/brooklet/` has two: the missing-metadata fallback
+in `__init__.py`, and the `ImportError` fallback in `contrib/otel.py`, which fires solely when the OTel SDK is
 absent — but the test suite needs the SDK installed to cover the SDK path.
 Document the reason inline:
 

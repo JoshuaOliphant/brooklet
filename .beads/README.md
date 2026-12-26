@@ -1,8 +1,7 @@
 # Beads - AI-Native Issue Tracking
 
-> **Retired in this repository.** brooklet tracks work as Forge issues on
-> https://forge.smol.ai/joshua-oliphant/brooklet, driven by
-> `scripts/forge_issue.py`. See the "Task Tracking" section of `CLAUDE.md`.
+> **Retired in this repository.** brooklet tracks work as GitHub issues on
+> https://github.com/JoshuaOliphant/brooklet/issues. See the "Task Tracking" section of `CLAUDE.md`.
 >
 > This directory is kept as a read-only archive of historical issues. Do not
 > create or update issues here, and disregard the instructions below — they

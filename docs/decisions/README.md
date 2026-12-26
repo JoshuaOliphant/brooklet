@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Each decision is referenced in code and CLAUDE.md as `DEC-NNN`.
+Each decision is referenced in CLAUDE.md and `.claude/rules/` as `DEC-NNN`.
 
 | ID | Title | Status |
 |----|-------|--------|
@@ -14,4 +14,4 @@ Each decision is referenced in code and CLAUDE.md as `DEC-NNN`.
 | DEC-015 | [`_seq` is topic-monotonic](DEC-015-topic-monotonic-seq.md) | Accepted |
 
 Numbering has gaps (DEC-001–003, 005, 006, 010, 013 have no record). The
-surviving IDs are the ones referenced from code and CLAUDE.md.
+surviving IDs keep their original numbers.

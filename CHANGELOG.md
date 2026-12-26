@@ -4,16 +4,34 @@ All notable changes to brooklet are documented here.
 
 ## [Unreleased]
 
+### Features
+
+- Rotate local topics into numbered `data-NNNN.jsonl` segments, with a cached
+  next sequence number and a per-topic write lock (DEC-014). The first
+  `produce()` to an existing topic renames `data.jsonl` to `data-0000.jsonl`.
+- **otel:** Add `brooklet otel traces|metrics|logs` to read OTLP JSONL written by Vector
+- Add `Stream.read()` to re-read a topic without moving any offset
+
+### Refactor
+
+- Split the package into `core/`, `storage/` and `cli/`. **BREAKING:** imports
+  of internal modules such as `brooklet.consumer` move to `brooklet.core.consumer`.
+
 ### Bug Fixes
+
+- **offsets:** Give every group and topic pair its own offset file. Existing
+  offset files are still read.
+- Resolve the stream directory to an absolute path when it is opened
+- Skip files that are not valid UTF-8 in `read()` instead of stopping the scan
+- Report the installed package version from `brooklet --version`
 
 - **consumer:** `_seq` is now topic-monotonic (the persisted produce-time
   value) instead of resetting per `Consumer` instance. After a gapless resume
   the first delivered event reports its true topic position rather than `_seq=1`
-  (brooklet-a2c, DEC-015).
+  (DEC-015).
 
   **BREAKING (behavioral):** consumers that relied on `_seq` restarting at 1 per
-  read session now observe topic-monotonic numbering on consume/watch. No
-  on-disk schema change; existing data files are read unchanged.
+  read session now observe topic-monotonic numbering on consume/watch.
 
 ## [0.5.0] - 2026-04-12
 

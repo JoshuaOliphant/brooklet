@@ -22,7 +22,15 @@
       "Grep",
       "Agent",
       "TodoWrite",
-      "mcp__github__*"
+      "mcp__github__*",
+      "mcp__claude_ai_Linear__RetrieveEntities",
+      "mcp__claude_ai_Linear__ListIssues",
+      "Bash(docker version *)",
+      "mcp__claude_ai_Linear__QueryIssueActivity",
+      "Bash(defaults read *)",
+      "Bash(mdfind *)",
+      "Bash(docker info *)",
+      "mcp__claude_ai_Linear__ListIssueLabels"
     ],
     "deny": [
       "Bash(rm -rf /*)"
