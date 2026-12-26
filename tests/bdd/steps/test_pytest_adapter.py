@@ -81,8 +81,6 @@ def when_register_glob(stream, stream_dir, topic):
 @then(parsers.parse('consuming "{topic}" yields events from all {count:d} files'))
 def then_glob_yields_all_events(stream, topic, count):
     events = list(stream.consume(topic, group="bdd-test"))
-    # Each MULTI_RUN_EVENTS run has 4 events (SessionStart, 2 TestReports, SessionFinish).
-    # 3 files x 4 events = 12 total. Assert we got at least count * 1 event per file.
     total_per_file = len(MULTI_RUN_EVENTS["run-001"])
     expected_min = count * total_per_file
     assert len(events) >= expected_min, (

@@ -1,6 +1,10 @@
 # ABOUTME: Unit tests for pytest analytics parsing and aggregation
 # ABOUTME: Tests Layer 1 (pure functions), Layer 2 (consumer integration), and Layer 3 (rendering)
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 import brooklet as bl
@@ -14,11 +18,19 @@ from brooklet.contrib.pytest_analytics import (
 )
 from tests.pytest_fixtures import (
     ALL_PASS_EVENTS,
+    COLLECTION_EVENTS,
     EMPTY_RUN_EVENTS,
+    FIXTURE_ERROR_EVENTS,
+    MIXED_OUTCOME_EVENTS,
     MULTI_RUN_EVENTS,
     SINGLE_RUN_EVENTS,
+    SUBTEST_EVENTS,
     write_run_file,
 )
+
+pytest_plugins = ["pytester"]
+
+CI_HEALTH_CHECK = Path(__file__).parent.parent / "examples" / "ci_health_check.py"
 
 
 class TestParseTestEvent:
@@ -91,6 +103,21 @@ class TestParseTestEvent:
         }
         result = parse_test_event(event)
         assert result["longrepr"] == "ZeroDivisionError: division by zero"
+
+    @pytest.mark.parametrize(
+        ("longrepr", "text"),
+        [
+            (
+                {"reprcrash": {"path": "t.py", "lineno": 3, "message": "assert 1 == 2"}},
+                "assert 1 == 2",
+            ),
+            ({"reprcrash": None}, ""),
+            (["t.py", 3, "Skipped: not ready"], "Skipped: not ready"),
+        ],
+    )
+    def test_structured_longrepr_becomes_text(self, longrepr, text):
+        result = parse_test_event({"$report_type": "TestReport", "longrepr": longrepr})
+        assert result["longrepr"] == text
 
 
 class TestIsTestResult:
@@ -250,6 +277,12 @@ class TestRenderRunBlock:
         stats = aggregate_run("test-run", SINGLE_RUN_EVENTS)
         output = render_run_block(stats)
         assert "test_divide" in output
+        assert "ZeroDivisionError: division by zero" in output
+
+    def test_render_includes_expected_failure_counts(self):
+        stats = aggregate_run("mixed", MIXED_OUTCOME_EVENTS)
+        assert "1 xfailed, 1 xpassed" in render_run_block(stats)
+        assert "2 xfailed, 2 xpassed" in render_cumulative([stats, stats])
 
     def test_render_all_pass_no_failures_section(self):
         stats = aggregate_run("clean", ALL_PASS_EVENTS)
@@ -296,23 +329,143 @@ class TestIntegration:
         assert summaries[0]["passed"] == 3
 
 
-class TestAggregateRunErrorOutcome:
-    """Test that the "error" outcome is counted correctly."""
+class TestAggregateRunOutcomes:
+    """Outcomes that pytest reports outside a plain call-phase pass or fail."""
 
-    def test_error_outcome_counted(self):
-        events = [
-            {
-                "$report_type": "TestReport",
-                "nodeid": "tests/test_setup.py::test_broken_fixture",
-                "outcome": "error",
-                "when": "call",
-                "duration": 0.001,
-            },
-        ]
-        stats = aggregate_run("error-run", events)
-        assert stats.errored == 1
+    def test_fixture_error_counted_as_errored(self):
+        stats = aggregate_run("fixture-error", FIXTURE_ERROR_EVENTS)
         assert stats.total == 1
+        assert stats.errored == 1
         assert stats.passed == 0
+        assert stats.failures == [
+            {
+                "nodeid": "test_db.py::test_setup_error",
+                "longrepr": "RuntimeError: database unavailable",
+            }
+        ]
+
+    def test_mixed_outcomes(self):
+        stats = aggregate_run("mixed", MIXED_OUTCOME_EVENTS)
+        assert stats.passed == 1
+        assert stats.failed == 1
+        assert stats.skipped == 2
+        assert stats.errored == 1
+        assert stats.xfailed == 1
+        assert stats.xpassed == 1
+        assert stats.failures == [
+            {
+                "nodeid": "test_mix.py::test_teardown_error",
+                "longrepr": "RuntimeError: cleanup failed",
+            },
+            {"nodeid": "test_mix.py::test_xpass_strict", "longrepr": "[XPASS(strict)] "},
+        ]
+
+    def test_passed_test_with_teardown_error_is_one_test(self):
+        stats = aggregate_run("mixed", MIXED_OUTCOME_EVENTS)
+        assert stats.total == 6
+
+    def test_collection_error_and_module_skip(self):
+        stats = aggregate_run("collection", COLLECTION_EVENTS)
+        assert stats.total == 2
+        assert stats.errored == 1
+        assert stats.skipped == 1
+        assert stats.failures[0]["nodeid"] == "test_broken.py"
+        assert "No module named 'nope'" in stats.failures[0]["longrepr"]
+
+    def test_failed_subtest_counted_once_through_its_test(self):
+        stats = aggregate_run("subtests", SUBTEST_EVENTS)
+        assert stats.total == 1
+        assert stats.failed == 1
+        assert stats.failures == [
+            {"nodeid": "test_sub.py::test_sub", "longrepr": "contains 1 failed subtest"}
+        ]
+
+    def test_counts_match_pytest_summary_line(self, pytester):
+        pytester.makepyfile(
+            test_outcomes="""
+            import pytest
+
+            @pytest.fixture
+            def broken_setup():
+                raise RuntimeError("database unavailable")
+
+            @pytest.fixture
+            def broken_teardown():
+                yield
+                raise RuntimeError("cleanup failed")
+
+            def test_pass():
+                pass
+
+            def test_fail():
+                assert 1 + 1 == 3
+
+            def test_setup_error(broken_setup):
+                pass
+
+            def test_teardown_error(broken_teardown):
+                pass
+
+            def test_fail_and_teardown_error(broken_teardown):
+                assert False
+
+            @pytest.mark.skip(reason="not ready")
+            def test_skip_mark():
+                pass
+
+            def test_skip_in_body():
+                pytest.skip("no network")
+
+            @pytest.mark.xfail
+            def test_xfail():
+                assert False
+
+            @pytest.mark.xfail
+            def test_xfail_in_setup(broken_setup):
+                pass
+
+            @pytest.mark.xfail
+            def test_xpass():
+                pass
+            """,
+            test_broken="import nope_missing",
+        )
+        result = pytester.runpytest_subprocess(
+            "--report-log=report.jsonl", "--continue-on-collection-errors"
+        )
+
+        [stats] = scan_runs(str(pytester.path / "report.jsonl"))
+
+        assert result.parseoutcomes() == {
+            "passed": stats.passed,
+            "failed": stats.failed,
+            "skipped": stats.skipped,
+            "errors": stats.errored,
+            "xfailed": stats.xfailed,
+            "xpassed": stats.xpassed,
+        }
+        assert stats.total == 11
+
+
+class TestCiHealthCheckExample:
+    def test_fixture_error_fails_the_gate(self, tmp_path):
+        from typer.testing import CliRunner
+
+        from brooklet.cli.app import app
+
+        report = write_run_file(tmp_path, "report", FIXTURE_ERROR_EVENTS)
+        scan = CliRunner().invoke(
+            app, ["pytest", "scan", str(report), "--output", "pytest/summaries"]
+        )
+        assert scan.exit_code == 0
+
+        gate = subprocess.run(
+            [sys.executable, str(CI_HEALTH_CHECK), str(tmp_path)], capture_output=True, text=True
+        )
+
+        assert gate.returncode == 1
+        assert gate.stderr == ""
+        assert "test_db.py::test_setup_error: RuntimeError: database unavailable" in gate.stdout
 
 
 class TestRenderCumulative:
