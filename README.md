@@ -188,6 +188,8 @@ my-plugin = "my_package.plugin"
 
 The entry point must resolve to something pluggy can register directly: a module holding `@hookimpl` functions, or a module-level plugin instance. Pointing it at a class leaves the hook methods unbound, so the `brooklet_commands` call fails.
 
+A plugin that fails to load is skipped with a warning on stderr; the core commands and the other plugins keep working.
+
 ### Scout (Claude Code analytics)
 
 ```bash

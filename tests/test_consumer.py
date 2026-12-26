@@ -247,6 +247,24 @@ class TestConsumerBatch:
         assert len(events) == 1
         assert "malformed JSON" in caplog.text.lower() or "Skipping" in caplog.text
 
+    def test_consume_skips_non_object_json(self, tmp_path, offsets_dir, caplog):
+        """A JSON line that is not an object is skipped and the read continues."""
+        path = tmp_path / "mixed.jsonl"
+        path.write_text('{"type": "before"}\n[1,2]\n{"type": "after"}\n')
+
+        consumer = Consumer(
+            path=str(path),
+            mode="single-file",
+            group="test",
+            topic="mixed",
+            offsets_dir=offsets_dir,
+        )
+        with caplog.at_level(logging.WARNING, logger="brooklet"):
+            events = list(consumer)
+
+        assert [event["type"] for event in events] == ["before", "after"]
+        assert "non-object JSON" in caplog.text
+
     def test_unknown_mode_raises(self, tmp_path, offsets_dir):
         """Unknown mode raises ValueError instead of silently yielding nothing."""
         consumer = Consumer(

@@ -171,10 +171,14 @@ def _parse_file_events(filepath: str) -> list[dict]:
                 continue
             total_lines += 1
             try:
-                events.append(json.loads(line))
+                event = json.loads(line)
             except json.JSONDecodeError:
                 skipped_lines += 1
                 continue
+            if isinstance(event, dict):
+                events.append(event)
+            else:
+                skipped_lines += 1
     if skipped_lines and total_lines:
         print(
             f"Warning: {filepath}: {skipped_lines}/{total_lines} lines failed JSON parsing",

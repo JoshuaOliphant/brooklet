@@ -456,7 +456,8 @@ class TestPytestAnalyticsGaps:
 
         report = tmp_path / "report.jsonl"
         report.write_text(
-            "NOT-JSON\n" + '{"$report_type": "TestReport", "nodeid": "x", "outcome": "passed",'
+            "NOT-JSON\n[1, 2]\n"
+            '{"$report_type": "TestReport", "nodeid": "x", "outcome": "passed",'
             ' "when": "call", "duration": 0.001}\n'
         )
         events = _parse_file_events(str(report))

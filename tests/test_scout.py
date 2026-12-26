@@ -248,7 +248,7 @@ class TestParseFileEvents:
         path.write_text(
             json.dumps({"type": "user", "timestamp": "2026-03-15T02:00:00Z", "sessionId": "x"})
             + "\n"
-            + "THIS IS NOT JSON\n"
+            + "THIS IS NOT JSON\n[1, 2]\n"
             + json.dumps({"type": "user", "timestamp": "2026-03-15T02:01:00Z", "sessionId": "x"})
             + "\n"
         )
@@ -438,6 +438,32 @@ class TestScanSessions:
         session_ids = {s.session_id for s in collected if not s.removed}
         assert "session-initial" in session_ids
         assert "session-new" in session_ids
+
+    def test_current_follow_waits_for_first_session(self, tmp_path, monkeypatch, capsys):
+        """--current --follow keeps polling until a session becomes active."""
+        from brooklet.contrib import claude_analytics as ca
+
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        polls = []
+
+        def start_session_on_second_poll(_seconds):
+            polls.append(None)
+            assert len(polls) <= 2, "session was never picked up"
+            if len(polls) == 2:
+                write_session_file(
+                    sessions,
+                    "session-late",
+                    [make_session_event("user", "session-late", "2026-03-15T02:00:00Z")],
+                )
+
+        monkeypatch.setattr(ca.time, "sleep", start_session_on_second_poll)
+
+        stats = next(scan_sessions(str(sessions), current=True, follow=True), None)
+
+        assert stats is not None, "scan ended before a session started"
+        assert stats.session_id == "session-late"
+        assert "No active session found" not in capsys.readouterr().err
 
     def test_current_follow_yields_removal_on_file_age_out(self, tmp_path):
         """Follow mode yields removed=True when a file falls outside the window."""
